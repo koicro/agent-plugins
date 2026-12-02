@@ -1,0 +1,12 @@
+{
+  "name": "koicro-agent-plugins",
+  "description": "コーディング規約、レビュー、テストケース作成のスキル",
+  "owner": { "name": "koicro", "url": "https://github.com/koicro" },
+  "plugins": [
+    {
+      "name": "koicro-dev",
+      "source": "./plugins/koicro-dev",
+      "description": "コーディング規約、データ網羅性レビュー、ストレージ操作レビュー、仕様からのテストケース作成"
+    }
+  ]
+}
