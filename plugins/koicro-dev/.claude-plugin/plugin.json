@@ -1,6 +1,6 @@
 {
   "name": "koicro-dev",
-  "description": "コーディング規約、データ網羅性レビュー、ストレージ操作レビュー、データ機密性レビュー、仕様からのテストケース作成",
-  "version": "1.1.0",
+  "description": "コーディング規約、データ網羅性レビュー、ストレージ操作レビュー、データ機密性レビュー、仕様からのテストケース作成、運用ドキュメントの品質",
+  "version": "1.2.0",
   "author": { "name": "koicro", "url": "https://github.com/koicro" }
 }
