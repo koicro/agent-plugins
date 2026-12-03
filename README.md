@@ -9,6 +9,7 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - `coding-conventions` コーディング規約(シンプルさ、モデリング、テストファースト)
 - `data-coverage-review` データの性質に対するテストの網羅性をレビューする
 - `storage-crud-review` ストレージの作成・読み取り・更新・削除の正当性と網羅性をレビューする
+- `data-confidentiality-review` 機密データ(個人情報、認証情報など)がログやレスポンスなどに不要に出力されていないかをレビューする
 - `spec-test-cases` 仕様から、実装に依存しない入力と期待する出力の組を作る
 
 ## インストール
