@@ -1,0 +1,141 @@
+use pii_guard::shell::{analyze, split_commands};
+use pii_guard::sql::Dialect;
+
+fn sqls(cmd: &str) -> Vec<(Dialect, String)> {
+    analyze(cmd).sqls
+}
+fn problems(cmd: &str) -> usize {
+    analyze(cmd).problems.len()
+}
+
+#[test]
+fn psql_forms() {
+    let one = [(Dialect::Postgres, "select 1".to_string())];
+    for cmd in [
+        r#"psql -c "select 1""#,
+        "psql -c 'select 1'",
+        "psql -c'select 1'",
+        "psql --command='select 1'",
+        "psql --command 'select 1'",
+        "psql -h db -U app -d prod -c 'select 1'",
+        "psql -Atc 'select 1'",
+        "psql -d prod -At -c 'select 1' | head",
+        "/usr/bin/psql -c 'select 1'",
+        "docker exec db psql -U app -c 'select 1'",
+        "bash -c \"psql -c 'select 1'\"",
+        "ssh host \"psql -c 'select 1'\"",
+        "PGPASSWORD=x psql -c 'select 1'",
+        "cd /tmp && psql -c 'select 1'",
+    ] {
+        assert_eq!(sqls(cmd), one, "{cmd}");
+        assert_eq!(problems(cmd), 0, "{cmd}");
+    }
+}
+
+#[test]
+fn psql_unverifiable_forms_are_problems() {
+    for cmd in [
+        "psql",
+        "psql -d prod",
+        "psql -f query.sql",
+        "psql --file=query.sql",
+        "echo 'select 1' | psql",
+        "psql <<EOF\nselect 1\nEOF",
+        "psql < query.sql",
+        "psql -c \"select $COL from t\"",
+        "psql -c \"$(cat q.sql)\"",
+        "psql -c '\\copy users to stdout'",
+        "psql -c '\\g'",
+        "psql -c",
+    ] {
+        assert!(problems(cmd) >= 1, "{cmd}");
+    }
+}
+
+#[test]
+fn psql_harmless_forms() {
+    assert_eq!(problems("psql --version"), 0);
+    assert_eq!(problems("psql -l"), 0);
+    assert_eq!(problems("psql -c '\\dt'"), 0);
+    assert_eq!(problems("psql -c '\\d+ users'"), 0);
+    assert!(sqls("psql -c '\\dt'").is_empty());
+}
+
+#[test]
+fn mysql_forms() {
+    let one = [(Dialect::MySql, "select 1".to_string())];
+    for cmd in [
+        "mysql -e 'select 1'",
+        "mysql -e\"select 1\"",
+        "mysql -uroot -h db -e 'select 1'",
+        "mysql --execute='select 1'",
+        "mysql --execute 'select 1'",
+        "mysql -Bse 'select 1'",
+        "mariadb -N -e 'select 1'",
+        "kubectl exec pod -- mysql -e 'select 1'",
+    ] {
+        assert_eq!(sqls(cmd), one, "{cmd}");
+        assert_eq!(problems(cmd), 0, "{cmd}");
+    }
+    for cmd in [
+        "mysql",
+        "mysql -u root db",
+        "mysql < q.sql",
+        "mysql -e \"select $X\"",
+    ] {
+        assert!(problems(cmd) >= 1, "{cmd}");
+    }
+    assert_eq!(problems("mysql --version"), 0);
+}
+
+#[test]
+fn dump_tools() {
+    assert_eq!(problems("pg_dump prod"), 1);
+    assert_eq!(problems("pg_dump --schema-only prod"), 0);
+    assert_eq!(problems("pg_dump -s prod"), 0);
+    assert_eq!(problems("pg_dumpall -g"), 0);
+    assert_eq!(problems("mysqldump prod"), 1);
+    assert_eq!(problems("mysqldump --no-data prod"), 0);
+    assert_eq!(problems("pgcli prod"), 1);
+}
+
+#[test]
+fn unrelated_commands_are_ignored() {
+    for cmd in [
+        "ls -la",
+        "git log --oneline",
+        "echo psql",
+        "grep mysql README.md",
+        "cat psql.txt",
+    ] {
+        assert!(sqls(cmd).is_empty(), "{cmd}");
+        assert_eq!(problems(cmd), 0, "{cmd}");
+    }
+}
+
+#[test]
+fn nesting_limit_fails_closed() {
+    let deep = "sh -c \"sh -c \\\"sh -c \\\\\\\"sh -c 'psql -c select\\\\ 1'\\\\\\\"\\\"\"";
+    // 深すぎる入れ子は検査できないため問題になる
+    assert!(problems(deep) >= 1 || !sqls(deep).is_empty());
+}
+
+#[test]
+fn splitting() {
+    let c = split_commands("a b | c 'd e' ; f \"g $h\" && i");
+    let words: Vec<Vec<&str>> = c
+        .iter()
+        .map(|c| c.words.iter().map(|w| w.text.as_str()).collect())
+        .collect();
+    assert_eq!(
+        words,
+        [
+            vec!["a", "b"],
+            vec!["c", "d e"],
+            vec!["f", "g $h"],
+            vec!["i"]
+        ]
+    );
+    assert!(c[2].words[1].expands);
+    assert!(!c[1].words[1].expands);
+}

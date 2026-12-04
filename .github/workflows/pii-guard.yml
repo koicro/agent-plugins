@@ -1,0 +1,22 @@
+name: pii-guard
+on:
+  push:
+    paths: ["plugins/koicro-dev/tools/pii-guard/**", ".github/workflows/pii-guard.yml"]
+  pull_request:
+    paths: ["plugins/koicro-dev/tools/pii-guard/**", ".github/workflows/pii-guard.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: plugins/koicro-dev/tools/pii-guard
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked

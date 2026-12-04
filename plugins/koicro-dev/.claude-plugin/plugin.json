@@ -1,7 +1,7 @@
 {
   "name": "koicro-dev",
   "description": "品質の高いコードとドキュメントを書くための規約と手順",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "license": "MIT AND Unlicense",
   "author": { "name": "koicro", "url": "https://github.com/koicro" }
 }
