@@ -14,6 +14,7 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - `dependency-failure-review` 外部の API やサービスなどの依存先が失敗、遅延、仕様に反する応答をしたときの振る舞い(タイムアウト、再試行、冪等性、失敗の伝わり方)をレビューする
 - `observability-review` 本番で問題が起きたときに、ログ、メトリクス、トレース、アラートから気付けるか、原因を追えるか、出力の量とレベルが適切かをレビューする
 - `concurrency-review` 複数のスレッド、非同期処理、インスタンスで同時に動くときの、共有する状態の競合、ロックや非同期処理の誤り、順序と重複の前提をレビューする
+- `test-reliability-review` テストの結果が揺れないか、コードが壊れたときに失敗するか、仕様が変わらないのに壊れないか、独立しているかをレビューする
 - `spec-test-cases` 仕様から、実装に依存しない入力と期待する出力の組を作る
 - `runbook-quality` 運用の手順書などを、上から下へ読むだけで理解と実行ができ、書いた人に依存せず再現性が高い状態にする
 - `stable-references` いつ誰が読んでも参照が同じ対象を指す、コミットメッセージ、PR の本文、ドキュメントの定義
@@ -34,6 +35,7 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - ログやメトリクスへの出力は、`observability-review` で足りているかを、`data-confidentiality-review` で機密データを含めていないかを確かめる。両者が食い違うときは `data-confidentiality-review` を優先し、機密データの値の代わりに識別子や件数を出す
 - 外部依存の失敗を扱う処理では、`dependency-failure-review` で失敗の検知と扱いを、`observability-review` で失敗が記録されて気付けるかを確かめる
 - 同時に動く処理の競合は、ストレージの同じデータへの同時の更新を `storage-crud-review` が、プロセスのメモリ上の状態やインスタンスの間の排他、ロック、非同期処理、順序の前提を `concurrency-review` が見る
+- 各レビューはそれぞれの観点でテストがあるか、その観点に必要な確かめ方をしているかを見る。そのテストを信頼できるか(揺れ、見逃し、実装への結合、独立性)は `test-reliability-review` で確かめる
 - PR の本文を書くとき、`pr-description` で何を書くかを、`stable-references` で参照が後から変わらないかを確かめる。`stable-references` は、背景や確認した結果などの事実を書くかどうかを判定しない
 - 判断の記録を書くとき、`decision-record` で何を書くかを、`stable-references` で参照が後から変わらないかを確かめる。PR で設計の判断をしたときは、判断の理由を `decision-record` に沿った記録に残し、PR の本文にはその記録への参照と、承認の判断に必要なことだけを書く
 - `data-confidentiality-review` は機密データの出力だけを見る。インジェクションや認可の漏れなど、それ以外の脆弱性は Claude Code 組み込みの `/security-review` で確かめる
