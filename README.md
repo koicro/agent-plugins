@@ -17,7 +17,9 @@ Claude Code 用のプラグインのマーケットプレイスです。
 
 ## ライセンス
 
-`japanese-tech-writing` は [k16shikano の gist](https://gist.github.com/k16shikano/fd287c3133457c4fd8f5601d34aa817d) を改変せずに同梱したもので、Unlicense で提供されています。出典とライセンスの根拠は `plugins/koicro-dev/skills/japanese-tech-writing/NOTICE.md`、ライセンス全文は同じディレクトリの `LICENSE` にあります。
+このリポジトリは MIT License で提供します。全文はリポジトリ直下の `LICENSE` にあります。
+
+ただし `japanese-tech-writing` は例外です。[k16shikano の gist](https://gist.github.com/k16shikano/fd287c3133457c4fd8f5601d34aa817d) を改変せずに同梱したもので、Unlicense で提供されています。出典とライセンスの根拠は `plugins/koicro-dev/skills/japanese-tech-writing/NOTICE.md`、ライセンス全文は同じディレクトリの `LICENSE` にあります。
 
 ## インストール
 

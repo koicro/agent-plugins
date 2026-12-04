@@ -12,4 +12,4 @@
 - `SKILL.md` の frontmatter に `license: Unlicense` と記載されている
 - 作者は https://gist.github.com/k16shikano/67625f2a7d96e3bbdfae8d571a936063 (リビジョン `1092e6b60296c760071c308624e344469ec345cf`)で、自身の public gist すべてに Unlicense を適用すると宣言している
 
-このリポジトリの他のスキルのライセンスは、このファイルの対象外です。
+このディレクトリのファイルには、リポジトリ直下の `LICENSE`(MIT License)は適用されません。
