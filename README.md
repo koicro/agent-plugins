@@ -10,7 +10,7 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - `data-coverage-review` データの性質に対するテストの網羅性をレビューする
 - `storage-crud-review` ストレージの作成・読み取り・更新・削除の正当性と網羅性をレビューする
 - `data-confidentiality-review` 機密データ(個人情報、認証情報など)がログやレスポンスなどに不要に出力されていないかをレビューする
-- `pii-safe-data-access` 本番のデータを読むときや SQL を提示するときに、個人情報を取得せず、SQL にも結果にも含めない
+- `pii-safe-data-access` 本番のデータを調べるときに、個人情報が Claude のコンテキスト(外部のサーバに送られる内容)に入らないようにする
 - `compatibility-migration-review` スキーマ、データの形式、API などの変更が、新旧の版の共存、既存データ、古い利用者に対して壊れないか、移行とロールバックが安全かをレビューする
 - `dependency-failure-review` 外部の API やサービスなどの依存先が失敗、遅延、仕様に反する応答をしたときの振る舞い(タイムアウト、再試行、冪等性、失敗の伝わり方)をレビューする
 - `observability-review` 本番で問題が起きたときに、ログ、メトリクス、トレース、アラートから気付けるか、原因を追えるか、出力の量とレベルが適切かをレビューする
@@ -30,7 +30,7 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - `data-coverage-review` で見つけたテストの漏れを、`spec-test-cases` で入力と期待する出力の組にする
 - 日本語の手順書を書くとき、`runbook-quality` に加えて `stable-references` と `japanese-tech-writing` も使う。`runbook-quality` と `japanese-tech-writing` の決まりが食い違うとき(前方参照を置いてよいか、固有名を書くか、など)は、手順書では `runbook-quality` を優先する
 - `runbook-quality` が対象にしない、手順の実行で出力、転送、保存されるデータの機密性は、`data-confidentiality-review` で確かめる
-- 本番のデータを Claude 自身が読み、SQL を提示するときの個人情報の扱いは `pii-safe-data-access` が、変更したコードが個人情報をログやレスポンスに出していないかは `data-confidentiality-review` が見る。前者は作業中の振る舞い、後者は差分のレビューで、対象の場面が異なる
+- 本番のデータを調べるときに個人情報を Claude のコンテキストへ入れない振る舞いは `pii-safe-data-access` が、変更したコードが個人情報をログやレスポンスに出していないかは `data-confidentiality-review` が見る。前者は作業中の振る舞い、後者は差分のレビューで、対象の場面が異なる
 - データベースへの変更を含む PR では、`storage-crud-review` で操作の正当性を、`compatibility-migration-review` でスキーマの変更と移行の安全性を確かめる
 - `data-coverage-review` は、データの値のバリエーションに対するテストの漏れだけを見る。古い形式のデータへの対応は `compatibility-migration-review`、権限や他のテナント、操作の対象が存在しないときのテストは `storage-crud-review`、外部依存が失敗したときや仕様に反する応答を返したときのテストは `dependency-failure-review` で確かめる。同じ PR に複数のレビューをかけても、同じ漏れが重ねて報告されないように範囲を分けている
 - 外部のサービスに副作用を起こし、その結果をデータベースに記録する処理では、`dependency-failure-review` で失敗時の振る舞いを、`storage-crud-review` で記録の操作の正当性を確かめる。ストレージへの操作が再試行や失敗で重複したり不整合を残したりしないかは `storage-crud-review` が見る。`dependency-failure-review` は、ストレージについては通信の失敗の検知、再試行の上限と間隔、失敗の伝わり方だけを見る
