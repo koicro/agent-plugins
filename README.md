@@ -10,6 +10,7 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - `data-coverage-review` データの性質に対するテストの網羅性をレビューする
 - `storage-crud-review` ストレージの作成・読み取り・更新・削除の正当性と網羅性をレビューする
 - `data-confidentiality-review` 機密データ(個人情報、認証情報など)がログやレスポンスなどに不要に出力されていないかをレビューする
+- `compatibility-migration-review` スキーマ、データの形式、API などの変更が、新旧の版の共存、既存データ、古い利用者に対して壊れないか、移行とロールバックが安全かをレビューする
 - `spec-test-cases` 仕様から、実装に依存しない入力と期待する出力の組を作る
 - `runbook-quality` 運用の手順書などを、上から下へ読むだけで理解と実行ができ、書いた人に依存せず再現性が高い状態にする
 - `stable-references` いつ誰が読んでも参照が同じ対象を指す、コミットメッセージ、PR の本文、ドキュメントの定義
@@ -22,6 +23,7 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - `data-coverage-review` で見つけたテストの漏れを、`spec-test-cases` で入力と期待する出力の組にする
 - 日本語の手順書を書くとき、`runbook-quality` に加えて `stable-references` と `japanese-tech-writing` も使う
 - `runbook-quality` が対象にしない、手順の実行で出力、転送、保存されるデータの機密性は、`data-confidentiality-review` で確かめる
+- データベースへの変更を含む PR では、`storage-crud-review` で操作の正当性を、`compatibility-migration-review` でスキーマの変更と移行の安全性を確かめる
 - `data-confidentiality-review` は機密データの出力だけを見る。インジェクションや認可の漏れなど、それ以外の脆弱性は Claude Code 組み込みの `/security-review` で確かめる
 
 ## スキルを足す、直すときの決め事
