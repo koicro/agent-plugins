@@ -13,6 +13,13 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - `spec-test-cases` 仕様から、実装に依存しない入力と期待する出力の組を作る
 - `runbook-quality` 運用の手順書などを、上から下へ読むだけで理解と実行ができ、書いた人に依存せず再現性が高い状態にする
 - `stable-references` いつ誰が読んでも参照が同じ対象を指す、コミットメッセージ、PR の本文、ドキュメントの定義
+- `japanese-tech-writing` 日本語の技術文書・書籍原稿の文章規範(k16shikano による gist を同梱。Unlicense)
+
+## ライセンス
+
+このリポジトリは MIT License で提供します。全文はリポジトリ直下の `LICENSE` にあります。
+
+ただし `japanese-tech-writing` は例外です。[k16shikano の gist](https://gist.github.com/k16shikano/fd287c3133457c4fd8f5601d34aa817d) を改変せずに同梱したもので、Unlicense で提供されています。出典とライセンスの根拠は `plugins/koicro-dev/skills/japanese-tech-writing/NOTICE.md`、ライセンス全文は同じディレクトリの `LICENSE` にあります。
 
 ## インストール
 
