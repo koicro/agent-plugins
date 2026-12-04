@@ -1,12 +1,12 @@
 {
   "name": "koicro-agent-plugins",
-  "description": "コーディング規約、レビュー、テストケース作成、運用ドキュメント、日本語技術文書のスキル",
+  "description": "品質の高いコードとドキュメントを書くためのプラグイン",
   "owner": { "name": "koicro", "url": "https://github.com/koicro" },
   "plugins": [
     {
       "name": "koicro-dev",
       "source": "./plugins/koicro-dev",
-      "description": "コーディング規約、データ網羅性レビュー、ストレージ操作レビュー、データ機密性レビュー、互換性と移行のレビュー、外部依存の失敗時の振る舞いのレビュー、仕様からのテストケース作成、運用ドキュメントの品質、変わらない参照、日本語技術文書の文章規範"
+      "description": "品質の高いコードとドキュメントを書くための規約と手順"
     }
   ]
 }
