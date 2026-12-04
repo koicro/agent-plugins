@@ -58,6 +58,17 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - スキルの組み合わせ方は、この README の「組み合わせ方」に書く
 - 読む時点で指す先が変わる表現(「最新」「昨日」「さきほどの」など)の決まりは、`stable-references` と `runbook-quality` の両方にある。`runbook-quality` を単体でも使えるようにするための意図した重複である。直すときは `stable-references` を基準にし、`runbook-quality` もそれに合わせる
 
+## テストファーストの検査
+
+`tools/pii-guard` の実装(`src/`)を変える PR は、CI(`.github/workflows/test-first.yml`)で次を確かめます。
+
+- `diff-coverage` 変更した実装の行が、すべてテストで実行されている
+- `red-on-base` 新しく足したテストが、base の実装に対して失敗する(ビルドの失敗を含む)。実装を変えたのに新しいテストがない PR も落ちる
+
+新しいテストは `tests/` に置きます。`src/` の中のテストは base の実装と切り離せないため、この検査では扱えません。既存のテストを書き換えただけの変更は、`red-on-base` の対象になりません。仕様の変更を表すテストは、新しいテストとして足します。
+
+リファクタリングなど、振る舞いを変えない PR には、ラベル `no-behavior-change` を付けます。`red-on-base` だけを省き、`diff-coverage` は省きません。
+
 ## ライセンス
 
 このリポジトリは MIT License で提供します。全文はリポジトリ直下の `LICENSE` にあります。
