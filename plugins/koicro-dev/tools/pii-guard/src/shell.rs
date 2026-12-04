@@ -82,6 +82,15 @@ const IGNORED: &[&str] = &[
     "rm",
     "touch",
     "mkdir",
+    "chown",
+    "chgrp",
+    "chmod",
+    "id",
+    "getent",
+    "useradd",
+    "usermod",
+    "userdel",
+    "groupadd",
     "ps",
     "pgrep",
     "pkill",
@@ -96,7 +105,11 @@ const IGNORED: &[&str] = &[
     "nano",
 ];
 /// 引数のどこかにクライアントの呼び出しを持ちうるコマンド
-const SCANNERS: &[&str] = &["find", "ssh", "eval", "su", "parallel"];
+const SCANNERS: &[&str] = &["find", "ssh", "eval", "su", "runuser", "parallel"];
+/// sudo と doas で、次の語がユーザー名などの値になるオプション
+const SUDO_VALUE_OPTIONS: &[&str] = &[
+    "-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t",
+];
 const CONTAINER_TOOLS: &[&str] = &[
     "docker",
     "podman",
@@ -143,6 +156,9 @@ fn analyze_into(command: &str, depth: usize, a: &mut Analysis) {
         // 標準入力の内容をコマンドとして実行するコマンド
         let mut runs_stdin = false;
         let mut path_changed = false;
+        // sudo や doas の -u の値(ユーザー名)は、コマンドではない
+        let mut wrapper = false;
+        let mut skip_value = false;
         // 最初に見分けられるコマンドの語を探す。sudo や env のような中継のコマンドと、
         // そのオプションは、見分けられない語として読み飛ばす
         for (i, w) in words.iter().enumerate() {
@@ -152,6 +168,14 @@ fn analyze_into(command: &str, depth: usize, a: &mut Analysis) {
                 continue;
             }
             if w.expands {
+                continue;
+            }
+            if skip_value {
+                skip_value = false;
+                continue;
+            }
+            if wrapper && SUDO_VALUE_OPTIONS.contains(&w.text.as_str()) {
+                skip_value = true;
                 continue;
             }
             let base = base_name(w);
@@ -164,6 +188,7 @@ fn analyze_into(command: &str, depth: usize, a: &mut Analysis) {
             }
             if RESETS_PATH.contains(&base) {
                 path_changed = true;
+                wrapper |= matches!(base, "sudo" | "doas");
             }
             if IGNORED.contains(&base) {
                 break;
@@ -196,7 +221,12 @@ fn analyze_into(command: &str, depth: usize, a: &mut Analysis) {
                 runs_stdin = true;
                 // ssh とコンテナの中の呼び出しは、この PATH の shim を通らない
                 path_changed |= container || matches!(base, "ssh" | "su");
-                scan_rest(rest, container, path_changed, depth, a);
+                if matches!(base, "su" | "runuser") {
+                    let rest = without_user(rest);
+                    scan_rest(&rest, container, path_changed, depth, a);
+                } else {
+                    scan_rest(rest, container, path_changed, depth, a);
+                }
                 break;
             }
             if container {
@@ -222,6 +252,46 @@ fn analyze_into(command: &str, depth: usize, a: &mut Analysis) {
             }
         }
     }
+}
+
+/// su と runuser の引数から、ユーザー名やグループ名を除く。-c の値(実行するコマンド)は残す。
+/// `--` の後は、実行するコマンドである
+fn without_user<'a>(rest: &[&'a Word]) -> Vec<&'a Word> {
+    let mut out = Vec::new();
+    let mut by_option = false;
+    let mut positional_seen = false;
+    let mut i = 0;
+    while i < rest.len() {
+        let w = rest[i];
+        let t = w.text.as_str();
+        if t == "--" {
+            out.extend_from_slice(&rest[i + 1..]);
+            break;
+        }
+        if matches!(t, "-u" | "-l" | "-g" | "-G" | "-s" | "-w") {
+            by_option |= matches!(t, "-u" | "-l");
+            i += 2;
+            continue;
+        }
+        if t == "-c" {
+            if let Some(v) = rest.get(i + 1) {
+                out.push(*v);
+            }
+            i += 2;
+            continue;
+        }
+        if !t.starts_with('-') && !positional_seen && !by_option {
+            // su [オプション] [ユーザー名]
+            positional_seen = true;
+            i += 1;
+            continue;
+        }
+        if !t.starts_with('-') {
+            out.push(w);
+        }
+        i += 1;
+    }
+    out
 }
 
 /// 引数のどこかにあるクライアントの呼び出しと、引数の文字列に入れ子になった呼び出しを探す

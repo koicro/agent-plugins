@@ -225,3 +225,40 @@ fn splitting() {
     assert!(c[2].words[1].expands);
     assert!(!c[1].words[1].expands);
 }
+
+#[test]
+fn user_and_group_names_are_not_client_calls() {
+    for cmd in [
+        "chown mysql /var/lib/mysql",
+        "chown -R mysql:mysql /var/lib/mysql",
+        "chgrp mysql /var/lib/mysql",
+        "id mysql",
+        "su mysql",
+        "su - mysql",
+        "su mysql -s /bin/sh -c \"mariadbd --datadir=/x\"",
+        "su -s /bin/sh -c \"mariadbd --datadir=/x\" mysql",
+        "runuser -u mysql -- mariadbd --datadir=/x",
+        "runuser -l mysql -c 'mariadbd --datadir=/x'",
+        "sudo -u mysql mariadbd --datadir=/x",
+        "doas -u mysql mariadbd --datadir=/x",
+    ] {
+        let a = analyze(cmd);
+        assert!(!a.invoked && a.problems.is_empty(), "{cmd}");
+    }
+}
+
+#[test]
+fn clients_run_as_another_user_are_still_checked() {
+    let one = [(Dialect::MySql, "select 1".to_string())];
+    for cmd in [
+        "sudo -u mysql mysql -e 'select 1'",
+        "doas -u app mysql -e 'select 1'",
+        "su mysql -c \"mysql -e 'select 1'\"",
+        "su -c \"mysql -e 'select 1'\" mysql",
+        "runuser -u mysql -- mysql -e 'select 1'",
+        "runuser -l app -c \"mysql -e 'select 1'\"",
+    ] {
+        assert_eq!(sqls(cmd), one, "{cmd}");
+        assert!(analyze(cmd).needs_wrap, "{cmd}");
+    }
+}
