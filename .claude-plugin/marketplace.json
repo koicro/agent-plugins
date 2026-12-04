@@ -6,7 +6,7 @@
     {
       "name": "koicro-dev",
       "source": "./plugins/koicro-dev",
-      "description": "コーディング規約、PR のレビュー、テストケースの作成、ドキュメントの文章のスキル"
+      "description": "品質の高いコードとドキュメントを書くための規約と手順"
     }
   ]
 }

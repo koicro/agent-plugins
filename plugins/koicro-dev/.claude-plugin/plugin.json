@@ -1,6 +1,6 @@
 {
   "name": "koicro-dev",
-  "description": "コーディング規約、PR のレビュー、テストケースの作成、ドキュメントの文章のスキル",
+  "description": "品質の高いコードとドキュメントを書くための規約と手順",
   "version": "1.8.0",
   "license": "MIT AND Unlicense",
   "author": { "name": "koicro", "url": "https://github.com/koicro" }
