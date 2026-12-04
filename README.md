@@ -18,6 +18,7 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - `runbook-quality` 運用の手順書などを、上から下へ読むだけで理解と実行ができ、書いた人に依存せず再現性が高い状態にする
 - `stable-references` いつ誰が読んでも参照が同じ対象を指す、コミットメッセージ、PR の本文、ドキュメントの定義
 - `pr-description` PR の本文に、レビュアーの判断に必要な情報だけを書く
+- `decision-record` 判断の場にいなかった人が、なぜそう決めたか、その判断がまだ成り立つかを後から判断できる、判断の記録(ADR など)の定義
 - `japanese-tech-writing` 日本語の技術文書・書籍原稿の文章規範(k16shikano による gist を同梱。Unlicense)
 
 ## 組み合わせ方
@@ -34,6 +35,7 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - 外部依存の失敗を扱う処理では、`dependency-failure-review` で失敗の検知と扱いを、`observability-review` で失敗が記録されて気付けるかを確かめる
 - 同時に動く処理の競合は、ストレージの同じデータへの同時の更新を `storage-crud-review` が、プロセスのメモリ上の状態やインスタンスの間の排他、ロック、非同期処理、順序の前提を `concurrency-review` が見る
 - PR の本文を書くとき、`pr-description` で何を書くかを、`stable-references` で参照が後から変わらないかを確かめる。`stable-references` は、背景や確認した結果などの事実を書くかどうかを判定しない
+- 判断の記録を書くとき、`decision-record` で何を書くかを、`stable-references` で参照が後から変わらないかを確かめる。PR で設計の判断をしたときは、判断の理由を `decision-record` に沿った記録に残し、PR の本文にはその記録への参照と、承認の判断に必要なことだけを書く
 - `data-confidentiality-review` は機密データの出力だけを見る。インジェクションや認可の漏れなど、それ以外の脆弱性は Claude Code 組み込みの `/security-review` で確かめる
 
 ## スキルを足す、直すときの決め事
