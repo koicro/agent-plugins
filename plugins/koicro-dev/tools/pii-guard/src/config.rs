@@ -134,9 +134,6 @@ impl Config {
 
     pub fn is_pii(&self, column: &str) -> bool {
         let c = column.to_ascii_lowercase();
-        if c.len() > 1000 {
-            return false;
-        }
         if self.allow.contains(&c) {
             return false;
         }
