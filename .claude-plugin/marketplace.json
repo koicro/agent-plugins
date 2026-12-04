@@ -1,6 +1,6 @@
 {
   "name": "koicro-agent-plugins",
-  "description": "コーディング規約、レビュー、テストケース作成、運用ドキュメント、日本語技術文書のスキル",
+  "description": "品質の高いコードとドキュメントを書くためのプラグイン",
   "owner": { "name": "koicro", "url": "https://github.com/koicro" },
   "plugins": [
     {
