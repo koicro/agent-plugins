@@ -19,10 +19,13 @@ struct Out {
     stderr: String,
 }
 
-/// cargo を含まない PATH(ビルドできない環境を作る)。ラッパーが使う道具だけを並べる
+/// cargo を含まない PATH(ビルドできない環境を作る)。ラッパーが使う道具だけを並べる。
+/// テストは並列に動くため、全部のリンクを作り終えてから、どのテストにも渡す
 fn tools_path() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("pii-guard-tools-{}", std::process::id()));
-    if !dir.exists() {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("pii-guard-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for tool in [
             "sh", "cat", "grep", "head", "find", "uname", "cksum", "cut", "mkdir", "mv", "rm",
@@ -36,8 +39,9 @@ fn tools_path() -> PathBuf {
                 let _ = std::os::unix::fs::symlink(src, dir.join(tool));
             }
         }
-    }
-    dir
+        dir
+    })
+    .clone()
 }
 
 fn run_wrapper(mode: &str, input: &str, env: &[(&str, &str)]) -> Out {
@@ -193,7 +197,14 @@ fn ensure_makes_shims_that_redact_and_keep_the_exit_code() {
     let o = run_wrapper("ensure", "", &env);
     assert_eq!(o.code, 0, "{}", o.stderr);
 
-    // PATH の先頭に shim を置く行が書かれる
+    // PATH の先頭に shim を置く行が書かれる。ensure は失敗しても 0 で終わるため、
+    // 書かれていないときは、出力から原因が分かるようにする
+    assert!(
+        envfile.exists(),
+        "ensure が環境変数のファイルを書かなかった\nstdout={}\nstderr={}",
+        o.stdout,
+        o.stderr
+    );
     let line = std::fs::read_to_string(&envfile).unwrap();
     assert!(
         line.starts_with("export PATH='") && line.contains("/shims-"),
