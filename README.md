@@ -15,6 +15,23 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - `stable-references` いつ誰が読んでも参照が同じ対象を指す、コミットメッセージ、PR の本文、ドキュメントの定義
 - `japanese-tech-writing` 日本語の技術文書・書籍原稿の文章規範(k16shikano による gist を同梱。Unlicense)
 
+## 組み合わせ方
+
+各スキルは単体で完結します。他のスキルと組み合わせると、次の作業ができます。
+
+- `data-coverage-review` で見つけたテストの漏れを、`spec-test-cases` で入力と期待する出力の組にする
+- 日本語の手順書を書くとき、`runbook-quality` に加えて `stable-references` と `japanese-tech-writing` も使う
+- `runbook-quality` が対象にしない、手順の実行で出力、転送、保存されるデータの機密性は、`data-confidentiality-review` で確かめる
+- `data-confidentiality-review` は機密データの出力だけを見る。インジェクションや認可の漏れなど、それ以外の脆弱性は Claude Code 組み込みの `/security-review` で確かめる
+
+## スキルを足す、直すときの決め事
+
+スキルの独立性を保つため、次を守ります。
+
+- SKILL.md の本文に他のスキルの名前を書かない。名前の変更や削除、単体での利用で、参照が成り立たなくなるのを防ぐため
+- 他の観点との境界を示すときは、スキルの名前ではなく観点の名前で書く(例 「データの機密性という別の観点であり、このスキルでは判定しない」)
+- スキルの組み合わせ方は、この README の「組み合わせ方」に書く
+
 ## ライセンス
 
 このリポジトリは MIT License で提供します。全文はリポジトリ直下の `LICENSE` にあります。
