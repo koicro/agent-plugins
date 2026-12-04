@@ -1,0 +1,78 @@
+name: test-first
+# 実装(pii-guard の src/)を変えた PR が、テストファーストで作られたことを確かめる。
+# - diff-coverage 変更した実装の行が、すべてテストで実行されている
+# - red-on-base   新しいテストが、base の実装に対して失敗する。振る舞いを変えない PR は
+#                 ラベル no-behavior-change を付けると、この検査だけを省く
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths:
+      - "plugins/koicro-dev/tools/pii-guard/**"
+      - ".github/test-first/**"
+      - ".github/workflows/test-first.yml"
+permissions:
+  contents: read
+env:
+  CRATE: plugins/koicro-dev/tools/pii-guard
+  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      # このリポジトリは SHA-256 のオブジェクト形式で、actions/checkout は SHA-1 として初期化するため
+      # `mismatched algorithms: client sha1; server sha256` で失敗する。SHA-256 で初期化して取得する
+      - name: checkout (SHA-256)
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git init --object-format=sha256 -q .
+          git remote add origin "https://github.com/${REPO}.git"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --depth=1 origin "$HEAD_SHA"
+          git checkout -q FETCH_HEAD
+      - run: python3 -m unittest
+        working-directory: .github/test-first
+
+  diff-coverage:
+    runs-on: ubuntu-latest
+    steps:
+      # base との差分を取るため、base と head の履歴をすべて取得する
+      - name: checkout (SHA-256)
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git init --object-format=sha256 -q .
+          git remote add origin "https://github.com/${REPO}.git"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch origin "$HEAD_SHA" "$BASE_SHA"
+          git checkout -q "$HEAD_SHA"
+      - run: rustup component add llvm-tools-preview
+      - run: cargo install cargo-llvm-cov --locked --version 0.9.3
+      - name: coverage
+        working-directory: ${{ env.CRATE }}
+        run: cargo llvm-cov --locked --lcov --output-path "$RUNNER_TEMP/lcov.info"
+      - name: diff coverage
+        run: >-
+          pipx run --spec diff-cover==12.0.0 diff-cover "$RUNNER_TEMP/lcov.info"
+          --compare-branch="$BASE_SHA" --fail-under=100 --show-uncovered
+          --include "$CRATE/src/**"
+
+  red-on-base:
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-behavior-change') }}
+    runs-on: ubuntu-latest
+    steps:
+      # base の実装と組み合わせるため、base と head の履歴をすべて取得する
+      - name: checkout (SHA-256)
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git init --object-format=sha256 -q .
+          git remote add origin "https://github.com/${REPO}.git"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch origin "$HEAD_SHA" "$BASE_SHA"
+          git checkout -q "$HEAD_SHA"
+      - run: python3 .github/test-first/red_on_base.py --crate "$CRATE" --base "$BASE_SHA"
