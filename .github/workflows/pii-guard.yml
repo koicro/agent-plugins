@@ -16,7 +16,12 @@ jobs:
       run:
         working-directory: plugins/koicro-dev/tools/pii-guard
     steps:
+      # コミットの SHA を指定した取得(既定)が `couldn't find remote ref` で失敗したため、
+      # ブランチ名で、履歴をすべて取得する
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref || github.ref_name }}
+          fetch-depth: 0
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
