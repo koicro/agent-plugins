@@ -1,6 +1,8 @@
 name: test-first
-# 実装(pii-guard の src/)を変えた PR が、テストファーストで作られたことを確かめる。
+# 実装(pii-guard の src/)を変えた PR で、テストが変更を確かめていることを検査する。
+# 作業の順序(テストを先に書いたか)は、成果物からは確かめられないため検査しない。
 # - diff-coverage 変更した実装の行が、すべてテストで実行されている
+# - mutants       変更した実装の行に作ったミュータントが、すべてテストで検出される
 # - red-on-base   新しいテストが、base の実装に対して失敗する。振る舞いを変えない PR は
 #                 ラベル no-behavior-change を付けると、この検査だけを省く
 on:
@@ -32,6 +34,7 @@ jobs:
           auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
           git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --depth=1 origin "$HEAD_SHA"
           git checkout -q FETCH_HEAD
+      - run: cargo install cargo-mutants --locked --version 27.1.0
       - run: python3 -m unittest
         working-directory: .github/test-first
 
@@ -59,6 +62,26 @@ jobs:
           pipx run --spec diff-cover==12.0.0 diff-cover "$RUNNER_TEMP/lcov.info"
           --compare-branch="$BASE_SHA" --fail-under=100 --show-uncovered
           --include "$CRATE/src/**"
+
+  mutants:
+    runs-on: ubuntu-latest
+    steps:
+      # base との差分を取るため、base と head の履歴をすべて取得する
+      - name: checkout (SHA-256)
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git init --object-format=sha256 -q .
+          git remote add origin "https://github.com/${REPO}.git"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch origin "$HEAD_SHA" "$BASE_SHA"
+          git checkout -q "$HEAD_SHA"
+      - run: cargo install cargo-mutants --locked --version 27.1.0
+      # 言語ごとのアダプタが、生き残ったミュータントを共通の形式で書き出す
+      - run: python3 .github/test-first/mutants_cargo.py --crate "$CRATE" --base "$BASE_SHA" --output "$RUNNER_TEMP/survivors.json"
+      # 言語に依存しない判定
+      - run: python3 .github/test-first/mutants_judge.py --base "$BASE_SHA" --report "$RUNNER_TEMP/survivors.json"
 
   red-on-base:
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-behavior-change') }}
