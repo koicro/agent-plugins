@@ -11,6 +11,7 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - `storage-crud-review` ストレージの作成・読み取り・更新・削除の正当性と網羅性をレビューする
 - `data-confidentiality-review` 機密データ(個人情報、認証情報など)がログやレスポンスなどに不要に出力されていないかをレビューする
 - `compatibility-migration-review` スキーマ、データの形式、API などの変更が、新旧の版の共存、既存データ、古い利用者に対して壊れないか、移行とロールバックが安全かをレビューする
+- `dependency-failure-review` 外部の API やサービスなどの依存先が失敗、遅延、仕様に反する応答をしたときの振る舞い(タイムアウト、再試行、冪等性、失敗の伝わり方)をレビューする
 - `spec-test-cases` 仕様から、実装に依存しない入力と期待する出力の組を作る
 - `runbook-quality` 運用の手順書などを、上から下へ読むだけで理解と実行ができ、書いた人に依存せず再現性が高い状態にする
 - `stable-references` いつ誰が読んでも参照が同じ対象を指す、コミットメッセージ、PR の本文、ドキュメントの定義
@@ -24,7 +25,8 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - 日本語の手順書を書くとき、`runbook-quality` に加えて `stable-references` と `japanese-tech-writing` も使う。`runbook-quality` と `japanese-tech-writing` の決まりが食い違うとき(前方参照を置いてよいか、固有名を書くか、など)は、手順書では `runbook-quality` を優先する
 - `runbook-quality` が対象にしない、手順の実行で出力、転送、保存されるデータの機密性は、`data-confidentiality-review` で確かめる
 - データベースへの変更を含む PR では、`storage-crud-review` で操作の正当性を、`compatibility-migration-review` でスキーマの変更と移行の安全性を確かめる
-- `data-coverage-review` は、データの値のバリエーションに対するテストの漏れだけを見る。古い形式のデータへの対応は `compatibility-migration-review`、権限や他のテナント、操作の対象が存在しないときのテストは `storage-crud-review` で確かめる。同じ PR に複数のレビューをかけても、同じ漏れが重ねて報告されないように範囲を分けている
+- `data-coverage-review` は、データの値のバリエーションに対するテストの漏れだけを見る。古い形式のデータへの対応は `compatibility-migration-review`、権限や他のテナント、操作の対象が存在しないときのテストは `storage-crud-review`、外部依存が失敗したときや仕様に反する応答を返したときのテストは `dependency-failure-review` で確かめる。同じ PR に複数のレビューをかけても、同じ漏れが重ねて報告されないように範囲を分けている
+- 外部のサービスに副作用を起こし、その結果をデータベースに記録する処理では、`dependency-failure-review` で失敗時の振る舞いを、`storage-crud-review` で記録の操作の正当性を確かめる。ストレージへの操作が再試行や失敗で重複したり不整合を残したりしないかは `storage-crud-review` が見る。`dependency-failure-review` は、ストレージについては通信の失敗の検知、再試行の上限と間隔、失敗の伝わり方だけを見る
 - `data-confidentiality-review` は機密データの出力だけを見る。インジェクションや認可の漏れなど、それ以外の脆弱性は Claude Code 組み込みの `/security-review` で確かめる
 
 ## スキルを足す、直すときの決め事
