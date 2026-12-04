@@ -170,6 +170,36 @@ fn scripts_that_embed_a_client_call_cannot_be_inspected() {
 }
 
 #[test]
+fn heredoc_bodies_do_not_break_the_tokenizer_and_are_analyzed_when_executed() {
+    let one = [(Dialect::Postgres, "select 1".to_string())];
+    // 本文のアポストロフィで、後ろの呼び出しを見落とさない
+    let cmd = "cat <<EOF >/dev/null\ndon't\nEOF\npsql -c 'select 1'";
+    assert_eq!(sqls(cmd), one);
+    let cmd = "cat <<'EOF'\nit's here\nEOF\npsql -c 'select 1'";
+    assert_eq!(sqls(cmd), one);
+    let cmd = "cat <<-EOF\n\tdon't\n\tEOF\npsql -c 'select 1'";
+    assert_eq!(sqls(cmd), one);
+    let cmd = "cat <<A <<B\nx's\nA\ny's\nB\npsql -c 'select 1'";
+    assert_eq!(sqls(cmd), one);
+    // パイプの先に続く呼び出しも見つかる
+    let cmd = "cat <<EOF | psql -c 'select 1'\nbody's\nEOF";
+    assert_eq!(sqls(cmd), one);
+    // 文字として渡すだけの本文は、クライアント名を含んでいても呼び出しではない
+    assert_eq!(problems("cat <<EOF\npsql -f x.sql\nEOF"), 0);
+    assert_eq!(problems("cat <<'EOF'\npsql -c $(x)\nEOF"), 0);
+    // シェルや ssh に渡す本文は、コマンドとして実行される
+    assert_eq!(sqls("bash <<EOF\npsql -c 'select 1'\nEOF"), one);
+    assert_eq!(sqls("ssh host <<'EOF'\npsql -c 'select 1'\nEOF"), one);
+    assert!(problems("bash <<EOF\npsql -f q.sql\nEOF") >= 1);
+    // 引用符のない区切りの本文の $(...) は実行される
+    assert_eq!(sqls("cat <<EOF\n$(psql -c 'select 1')\nEOF"), one);
+    // 区切りが見つからなくても、止まらずに最後まで読む
+    assert_eq!(sqls("cat <<EOF\nno end\n"), []);
+    // ヒアストリングは、ヒアドキュメントではない
+    assert!(problems("psql <<< 'select 1'") >= 1);
+}
+
+#[test]
 fn nesting_limit_fails_closed() {
     let deep = "sh -c \"sh -c \\\"sh -c \\\\\\\"sh -c 'psql -c select\\\\ 1'\\\\\\\"\\\"\"";
     // 深すぎる入れ子は検査できないため問題になる

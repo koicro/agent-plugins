@@ -18,6 +18,7 @@ Claude Code の hook として動き、Claude が本番のデータを調べる�
 - SQL を `psql -c`、`mysql -e` などの引数から取り出し、PostgreSQL と MySQL の構文として解析する。`bash -c`、`ssh`、`docker exec` の中の呼び出しも辿る(入れ子は 3 段まで)
 - 標準入力、ファイル(`-f`)、変数やコマンド置換を含む SQL、解析できない SQL は、検査できないため止める
 - データベースのクライアントの呼び出しは、コマンドの位置で見分ける。`sudo`、`env`、`xargs` などの中継は読み飛ばす。`find`、`ssh`、`eval`、`docker exec`、`kubectl exec`、`sh -c` の引数の中も辿る。`systemctl restart mysql`、`docker restart mysql`、`git commit -m "... psql ..."` のように、名前が引数にあるだけのコマンドは対象にしない
+- ヒアドキュメントの本文は読み飛ばして、後ろのコマンドを続けて検査する。`sh` や `ssh` に渡す本文と、引用符のない区切りの本文の `$(...)` は、コマンドとして検査する
 - `awk`、`sed`、`python -c` などの文字列のスクリプトや、`$PSQL` のような変数に、クライアント名が含まれるときは、検査できないため止める
 - 次の SQL を止める
   - `SELECT *`、`t.*`(`EXISTS` の中を除く)
@@ -80,7 +81,7 @@ Claude Code の hook として動き、Claude が本番のデータを調べる�
 
 ## ビルドとテスト
 
-ビルドとテストには Rust が要る。hook は、同梱のソースから `cargo build --release --locked` でビルドして `${CLAUDE_PLUGIN_DATA}` に置く。ソースが変わると別のバイナリとしてビルドし直す。初回のビルドは数十秒かかるため、SessionStart で先に行う。
+ビルドとテストには Rust が要る。hook は、同梱のソースから `cargo build --release --locked` でビルドして `${CLAUDE_PLUGIN_DATA}` に置く。`${CLAUDE_PLUGIN_DATA}` がないときは `~/.cache/koicro-dev-data` に置き、自分の所有で、他の利用者が書き込めず、記号リンクでない場合だけ使う。ラッパーは、コマンドの文字列にデータベースのクライアント名がないときは、バイナリを使わずに通す。ソースが変わると別のバイナリとしてビルドし直す。初回のビルドは数十秒かかるため、SessionStart で先に行う。
 
 ```bash
 cd plugins/koicro-dev/tools/pii-guard

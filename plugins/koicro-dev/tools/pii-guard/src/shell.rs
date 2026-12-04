@@ -24,6 +24,8 @@ pub struct Word {
 #[derive(Debug, Default, Clone)]
 pub struct Cmd {
     pub words: Vec<Word>,
+    /// ヒアドキュメントの本文と、区切りの語が引用符で囲まれていたか(本文の展開がないか)
+    pub heredocs: Vec<(String, bool)>,
 }
 
 #[derive(Debug, Default)]
@@ -132,6 +134,8 @@ pub fn analyze(command: &str) -> Analysis {
 fn analyze_into(command: &str, depth: usize, a: &mut Analysis) {
     for cmd in split_commands(command) {
         let words: Vec<&Word> = cmd.words.iter().skip_while(|w| is_assignment(w)).collect();
+        // 標準入力の内容をコマンドとして実行するコマンド
+        let mut runs_stdin = false;
         // 最初に見分けられるコマンドの語を探す。sudo や env のような中継のコマンドと、
         // そのオプションは、見分けられない語として読み飛ばす
         for (i, w) in words.iter().enumerate() {
@@ -178,11 +182,30 @@ fn analyze_into(command: &str, depth: usize, a: &mut Analysis) {
                     .iter()
                     .any(|x| matches!(x.text.as_str(), "exec" | "run" | "--"));
             if SHELLS.contains(&base) || SCANNERS.contains(&base) || runs_command {
+                runs_stdin = true;
                 scan_rest(rest, container, depth, a);
                 break;
             }
             if container {
                 break;
+            }
+        }
+        for (body, quoted) in &cmd.heredocs {
+            if !mentions_db_client(body) {
+                continue;
+            }
+            // シェルや ssh に渡す本文は、コマンドとして実行される。
+            // 引用符のない区切りの本文は、$(...) や `...` が実行される
+            let executed = runs_stdin || (!quoted && (body.contains("$(") || body.contains('`')));
+            if !executed {
+                continue;
+            }
+            if depth >= MAX_DEPTH {
+                a.problems.push(
+                    "入れ子が深すぎて、データベースのクライアントの呼び出しを検査できない".into(),
+                );
+            } else {
+                analyze_into(body, depth + 1, a);
             }
         }
     }
@@ -462,6 +485,8 @@ pub fn split_commands(input: &str) -> Vec<Cmd> {
     let mut in_word = false;
     let mut expands = false;
     let mut i = 0;
+    // 本文を読み込む前のヒアドキュメント (区切りの語、先頭のタブを除くか、引用符付きか、持ち主のコマンドの位置)
+    let mut pending: Vec<(String, bool, bool, usize)> = Vec::new();
 
     macro_rules! end_word {
         () => {{
@@ -532,7 +557,71 @@ pub fn split_commands(input: &str) -> Vec<Cmd> {
                 continue;
             }
             c if c.is_whitespace() && c != '\n' => end_word!(),
-            '\n' | '|' | '&' | ';' | '(' | ')' => end_cmd!(),
+            '\n' => {
+                end_cmd!();
+                for (delim, strip, quoted, owner) in std::mem::take(&mut pending) {
+                    let mut body = String::new();
+                    let mut j = i + 1;
+                    while j < chars.len() {
+                        let end = chars[j..]
+                            .iter()
+                            .position(|&c| c == '\n')
+                            .map_or(chars.len(), |p| j + p);
+                        let line: String = chars[j..end].iter().collect();
+                        j = (end + 1).min(chars.len() + 1);
+                        let cmp = if strip {
+                            line.trim_start_matches('\t')
+                        } else {
+                            line.as_str()
+                        };
+                        if cmp == delim {
+                            break;
+                        }
+                        body.push_str(&line);
+                        body.push('\n');
+                    }
+                    if let Some(c) = cmds.get_mut(owner) {
+                        c.heredocs.push((body, quoted));
+                    }
+                    i = j.saturating_sub(1).min(chars.len());
+                }
+            }
+            '|' | '&' | ';' | '(' | ')' => end_cmd!(),
+            '<' if chars.get(i + 1) == Some(&'<') && chars.get(i + 2) != Some(&'<') => {
+                end_word!();
+                let mut j = i + 2;
+                let strip = chars.get(j) == Some(&'-');
+                if strip {
+                    j += 1;
+                }
+                while chars.get(j).is_some_and(|c| *c == ' ' || *c == '\t') {
+                    j += 1;
+                }
+                let mut delim = String::new();
+                let mut quoted = false;
+                while let Some(&c) = chars.get(j) {
+                    if c == '\'' || c == '"' {
+                        quoted = true;
+                        j += 1;
+                        while chars.get(j).is_some_and(|x| *x != c) {
+                            delim.push(chars[j]);
+                            j += 1;
+                        }
+                        j += 1;
+                    } else if c == '\\' {
+                        quoted = true;
+                        j += 1;
+                    } else if c.is_whitespace() || "|&;()<>".contains(c) {
+                        break;
+                    } else {
+                        delim.push(c);
+                        j += 1;
+                    }
+                }
+                pending.push((delim, strip, quoted, cmds.len()));
+                i = j;
+                continue;
+            }
             '<' | '>' => end_word!(),
             _ => {
                 in_word = true;
