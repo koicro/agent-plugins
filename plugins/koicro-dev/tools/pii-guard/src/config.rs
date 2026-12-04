@@ -5,6 +5,7 @@ use std::path::Path;
 
 const DEFAULT_EXACT: &[&str] = &[
     "name",
+    "handle",
     "first_name",
     "last_name",
     "full_name",
@@ -133,6 +134,9 @@ impl Config {
 
     pub fn is_pii(&self, column: &str) -> bool {
         let c = column.to_ascii_lowercase();
+        if c.len() > 1000 {
+            return false;
+        }
         if self.allow.contains(&c) {
             return false;
         }
