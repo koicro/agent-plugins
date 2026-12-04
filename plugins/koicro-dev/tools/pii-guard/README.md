@@ -9,9 +9,9 @@ Claude Code の hook として動き、Claude が本番のデータを調べる�
 | hook | 対象 | 動作 |
 |---|---|---|
 | PreToolUse | Bash で `psql` `mysql` `mariadb` `pg_dump` `pg_dumpall` `mysqldump` `mariadb-dump` `pgcli` `mycli` を呼ぶコマンド | 下の検査に通らなければ実行を止め、理由を Claude に返す |
-| PreToolUse(検査に通ったとき) | 同上 | コマンドを `pii-guard run '<元のコマンド>'` に書き換える。`run` は元のコマンドを実行し、標準出力と標準エラー出力の個人情報や認証情報の形の値を `[REDACTED:種類]` に置き換えてから返す。終了コードはそのまま返す |
-| PostToolUse | 同上 | 書き換えをすり抜けた出力の伏せ字(二重の保護) |
-| SessionStart | | pii-guard をビルドしておく |
+| PreToolUse(検査に通ったとき) | 同上 | PATH 先頭の shim を通らない呼び出し(絶対パス、`sudo`、`ssh`、コンテナの中、`PATH=` の変更)だけ、コマンドを `pii-guard run '<元のコマンド>'` に書き換える。標準出力と標準エラー出力の個人情報や認証情報の形の値を `[REDACTED:種類]` に置き換えてから返し、終了コードはそのまま返す |
+| PostToolUse | 同上 | 成功したコマンドの出力の伏せ字(二重の保護) |
+| SessionStart | | pii-guard をビルドし、shim を作って、PATH の先頭に置く |
 
 ### 実行前の検査
 
@@ -58,13 +58,19 @@ Claude Code の hook として動き、Claude が本番のデータを調べる�
 
 ### 出力を実行の時点で伏せる理由
 
-失敗した Bash(終了コードが 0 以外)は PostToolUse ではなく PostToolUseFailure で処理され、その hook は出力を置き換えられない。`ERROR: Key (email)=(...) already exists.` のようなエラー文がそのまま Claude に届くため、実行の時点で出力を伏せる `pii-guard run` で包んでいる。
+失敗した Bash(終了コードが 0 以外)は PostToolUse ではなく PostToolUseFailure で処理され、その hook は出力を置き換えられない。`ERROR: Key (email)=(...) already exists.` のようなエラー文がそのまま Claude に届くため、コマンドの実行の時点で出力を伏せる。方法は 2 つある。
 
-書き換えによる副作用は次のとおり。
+- **shim(通常の呼び出し)** SessionStart が、`psql`、`mysql`、`mariadb`、`pg_dump`、`pg_dumpall`、`mysqldump`、`mariadb-dump` と同じ名前の代替の実行ファイルを作り、`CLAUDE_ENV_FILE` を通じて PATH の先頭に置く。shim は、PATH にある元の実行ファイルを実行して、出力を伏せ字にする。コマンドの文字列を変えないので、利用者の許可ルール(`Bash(psql:*)` など)がそのまま効く
+- **コマンドの書き換え(shim を通らない呼び出し)** 絶対パス、`sudo`、`ssh`、`docker exec` や `kubectl exec`、`PATH=` の変更は、shim を通らない。この形のときだけ、PreToolUse がコマンドを `pii-guard run '<元のコマンド>'` に書き換える
+
+どちらも、出力は終了まで溜めてから返す。標準出力と標準エラー出力の出力順は保たない。長く動き続けるコマンドの途中経過は見えない。
+
+書き換えた呼び出しには、次の副作用がある。
 
 - 元のコマンドは `bash -c` で実行する。Claude Code の Bash が持つシェルの状態(別名、関数、`cd` の履歴)は引き継がない。環境変数と作業ディレクトリは引き継ぐ
-- 出力は終了まで溜めてから返す。標準出力と標準エラー出力の出力順は保たない。長く動き続けるコマンドの途中経過は見えない
-- 権限のルールは、書き換えたコマンドに対して評価される。`Bash(psql:*)` を許可していても、書き換え後は一致せず、確認が出ることがある
+- 権限のルールは、書き換えたコマンドに対して評価される。`Bash(psql:*)` を許可していても、この形の呼び出しは一致せず、確認が出る。非対話の実行(`-p`)では、確認に答えられず、実行されない
+
+shim が PATH に入らないとき(SessionStart が動かなかった、`CLAUDE_ENV_FILE` が使えないなど)は、成功したコマンドの出力は PostToolUse が伏せるが、失敗したコマンドの出力は伏せられない。
 
 ## 検出できないもの
 

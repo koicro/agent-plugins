@@ -26,7 +26,7 @@ fn tools_path() -> PathBuf {
         std::fs::create_dir_all(&dir).unwrap();
         for tool in [
             "sh", "cat", "grep", "head", "find", "uname", "cksum", "cut", "mkdir", "mv", "rm",
-            "dirname",
+            "dirname", "chmod",
         ] {
             if let Some(src) = ["/usr/bin", "/bin"]
                 .iter()
@@ -163,4 +163,128 @@ fn fallback_data_dir_is_private_and_unsafe_dirs_are_refused() {
         o.stderr
     );
     std::fs::remove_dir_all(&home).unwrap();
+}
+
+fn write_exe(path: &std::path::Path, body: &str) {
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn ensure_makes_shims_that_redact_and_keep_the_exit_code() {
+    let root = tmp("shim");
+    let data = root.join("data");
+    let envfile = root.join("envfile");
+    let fake = root.join("fake");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&fake).unwrap();
+    // 元の psql の代わり。引数をそのまま出し、個人情報の形の値を含むエラーで終わる
+    write_exe(
+        &fake.join("psql"),
+        "#!/bin/sh\nprintf 'args:'; for a in \"$@\"; do printf '[%s]' \"$a\"; done; echo\n\
+         echo 'Key (email)=(taro@corp.co.jp) already exists.' >&2\nexit 3\n",
+    );
+    let bin = env!("CARGO_BIN_EXE_pii-guard");
+    let env = [
+        ("PII_GUARD_BIN", bin),
+        ("CLAUDE_PLUGIN_DATA", data.to_str().unwrap()),
+        ("CLAUDE_ENV_FILE", envfile.to_str().unwrap()),
+    ];
+    let o = run_wrapper("ensure", "", &env);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+
+    // PATH の先頭に shim を置く行が書かれる
+    let line = std::fs::read_to_string(&envfile).unwrap();
+    assert!(
+        line.starts_with("export PATH='") && line.contains("/shims-"),
+        "{line}"
+    );
+    let shims = std::fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("shims-")
+        })
+        .unwrap();
+    for n in [
+        "psql",
+        "mysql",
+        "mariadb",
+        "pg_dump",
+        "pg_dumpall",
+        "mysqldump",
+        "mariadb-dump",
+    ] {
+        assert!(shims.join(n).exists(), "{n}");
+    }
+
+    // shim 経由で呼ぶと、元の psql が実行され、出力が伏せ字になり、終了コードが保たれる
+    let path = format!(
+        "{}:{}:{}",
+        shims.display(),
+        fake.display(),
+        tools_path().display()
+    );
+    let out = Command::new(shims.join("psql"))
+        .args(["-c", "select 'a b'", "it's"])
+        .env_clear()
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "args:[-c][select 'a b'][it's]\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "Key (email)=([REDACTED:email]) already exists.\n"
+    );
+
+    // 元の実行ファイルが PATH にないときは 127 で、shim 自身を呼び続けない
+    let out = Command::new(shims.join("mysql"))
+        .env_clear()
+        .env(
+            "PATH",
+            format!("{}:{}", shims.display(), tools_path().display()),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(127));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn ensure_without_env_file_still_makes_shims_and_fails_closed_without_binary() {
+    let root = tmp("shim2");
+    let o = run_wrapper(
+        "ensure",
+        "",
+        &[
+            ("PII_GUARD_BIN", env!("CARGO_BIN_EXE_pii-guard")),
+            ("CLAUDE_PLUGIN_DATA", root.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(std::fs::read_dir(&root).unwrap().any(|e| {
+        e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("shims-")
+    }));
+    // バイナリがないとき、ensure は止めずに、使えないことを知らせる
+    let o = run_wrapper(
+        "ensure",
+        "",
+        &[
+            ("PII_GUARD_BIN", MISSING),
+            ("CLAUDE_PLUGIN_DATA", root.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(o.code, 0);
+    assert!(o.stdout.contains("使えない"), "{}", o.stdout);
+    std::fs::remove_dir_all(&root).unwrap();
 }

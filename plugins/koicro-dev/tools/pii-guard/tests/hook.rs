@@ -47,19 +47,28 @@ fn rewritten(out: &str) -> Option<String> {
 }
 
 #[test]
-fn pre_rewrites_safe_client_calls_and_ignores_other_commands() {
+fn pre_leaves_shim_covered_calls_unchanged() {
+    // PATH 先頭の shim を通る呼び出しは、コマンドを変えない(許可ルールがそのまま効く)
     for cmd in [
         "psql -c 'SELECT COUNT(*) FROM users'",
         "mysql -e 'SELECT status, COUNT(*) FROM orders GROUP BY status'",
         // 接続先のホストと URL は、個人情報として扱わない
         "psql -h 52.1.2.3 -U app -c 'select 1'",
         "psql postgresql://app:pw@db.corp.com/prod -c 'select 1'",
+        "env PGHOST=h psql -c 'select 1'",
+        "PGPASSWORD=x psql -c 'select 1'",
+        "bash -c \"psql -c 'select 1'\"",
+        "xargs psql -c 'select 1'",
+        "find . -maxdepth 0 -exec psql -c 'select 1' {} +",
+        "cat q.txt | psql -c 'select 1'",
     ] {
         let (code, out, err) = run("pre", &pre_input(cmd), None);
-        assert_eq!(code, 0, "{cmd} {err}");
-        assert!(denied(&out).is_none(), "{cmd}");
-        assert!(rewritten(&out).unwrap().contains(" run "), "{cmd}");
+        assert_eq!((code, out.as_str()), (0, ""), "{cmd} {err}");
     }
+}
+
+#[test]
+fn pre_ignores_other_commands() {
     for cmd in [
         "ls -la",
         "git status",
@@ -73,8 +82,27 @@ fn pre_rewrites_safe_client_calls_and_ignores_other_commands() {
 }
 
 #[test]
+fn pre_wraps_calls_that_bypass_the_shim() {
+    for cmd in [
+        "/usr/bin/psql -c 'select 1'",
+        "sudo -u postgres psql -c 'select 1'",
+        "PATH=/usr/bin psql -c 'select 1'",
+        "ssh host psql -c 'select 1'",
+        "ssh host \"psql -c 'select 1'\"",
+        "docker exec -it db psql -c 'select 1'",
+        "kubectl exec pod -- mysql -e 'select 1'",
+        "sh -c \"docker exec db psql -c 'select 1'\"",
+    ] {
+        let (code, out, err) = run("pre", &pre_input(cmd), None);
+        assert_eq!(code, 0, "{cmd} {err}");
+        assert!(denied(&out).is_none(), "{cmd}");
+        assert!(rewritten(&out).unwrap().contains(" run "), "{cmd}");
+    }
+}
+
+#[test]
 fn pre_keeps_the_other_tool_input_fields() {
-    let input = json!({"tool_name":"Bash","tool_input":{"command":"psql -c 'select 1'","description":"d","timeout":5000}});
+    let input = json!({"tool_name":"Bash","tool_input":{"command":"/usr/bin/psql -c 'select 1'","description":"d","timeout":5000}});
     let (_, out, _) = run("pre", &input, None);
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["hookSpecificOutput"]["updatedInput"]["description"], "d");
@@ -99,7 +127,10 @@ fn rewritten_command_redacts_output_and_keeps_the_exit_code() {
     }
     let (_, out, _) = run(
         "pre",
-        &pre_input("psql -c \"select 'it''s'\" 2>&1 >/dev/null; psql -c 'select 1'"),
+        &pre_input(&format!(
+            "{d}/psql -c \"select 'it''s'\" 2>&1 >/dev/null; {d}/psql -c 'select 1'",
+            d = dir.display()
+        )),
         None,
     );
     // 先頭の呼び出しの出力を捨てても、書き換えは全体を包むので、2 つ目の結果の終了コードが返る
@@ -136,7 +167,10 @@ fn rewritten_command_preserves_quotes_in_the_original() {
     }
     let (_, out, _) = run(
         "pre",
-        &pre_input("psql -c \"select 'a b' as x\" -d prod"),
+        &pre_input(&format!(
+            "{}/psql -c \"select 'a b' as x\" -d prod",
+            dir.display()
+        )),
         None,
     );
     let o = Command::new("bash")
@@ -209,7 +243,7 @@ fn pre_reads_project_config_and_fails_closed_on_a_broken_one() {
         &pre_input("psql -c 'SELECT name FROM roles LIMIT 1'"),
         Some(&dir),
     );
-    assert!(denied(&out).is_none() && rewritten(&out).is_some());
+    assert_eq!(out, "");
 
     std::fs::write(&cfg, "{ broken").unwrap();
     let (_, out, _) = run("pre", &pre_input("psql -c 'SELECT 1'"), Some(&dir));
