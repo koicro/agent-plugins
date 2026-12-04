@@ -21,9 +21,10 @@ Claude Code 用のプラグインのマーケットプレイスです。
 各スキルは単体で完結します。他のスキルと組み合わせると、次の作業ができます。
 
 - `data-coverage-review` で見つけたテストの漏れを、`spec-test-cases` で入力と期待する出力の組にする
-- 日本語の手順書を書くとき、`runbook-quality` に加えて `stable-references` と `japanese-tech-writing` も使う
+- 日本語の手順書を書くとき、`runbook-quality` に加えて `stable-references` と `japanese-tech-writing` も使う。`runbook-quality` と `japanese-tech-writing` の決まりが食い違うとき(前方参照を置いてよいか、固有名を書くか、など)は、手順書では `runbook-quality` を優先する
 - `runbook-quality` が対象にしない、手順の実行で出力、転送、保存されるデータの機密性は、`data-confidentiality-review` で確かめる
 - データベースへの変更を含む PR では、`storage-crud-review` で操作の正当性を、`compatibility-migration-review` でスキーマの変更と移行の安全性を確かめる
+- `data-coverage-review` は、データの値のバリエーションに対するテストの漏れだけを見る。古い形式のデータへの対応は `compatibility-migration-review`、権限や他のテナント、操作の対象が存在しないときのテストは `storage-crud-review` で確かめる。同じ PR に複数のレビューをかけても、同じ漏れが重ねて報告されないように範囲を分けている
 - `data-confidentiality-review` は機密データの出力だけを見る。インジェクションや認可の漏れなど、それ以外の脆弱性は Claude Code 組み込みの `/security-review` で確かめる
 
 ## スキルを足す、直すときの決め事
@@ -33,6 +34,7 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - SKILL.md の本文に他のスキルの名前を書かない。名前の変更や削除、単体での利用で、参照が成り立たなくなるのを防ぐため
 - 他の観点との境界を示すときは、スキルの名前ではなく観点の名前で書く(例 「データの機密性という別の観点であり、このスキルでは判定しない」)
 - スキルの組み合わせ方は、この README の「組み合わせ方」に書く
+- 読む時点で指す先が変わる表現(「最新」「昨日」「さきほどの」など)の決まりは、`stable-references` と `runbook-quality` の両方にある。`runbook-quality` を単体でも使えるようにするための意図した重複である。直すときは `stable-references` を基準にし、`runbook-quality` もそれに合わせる
 
 ## ライセンス
 
