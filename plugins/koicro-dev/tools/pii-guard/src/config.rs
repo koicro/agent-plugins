@@ -131,6 +131,10 @@ impl Config {
         Ok(cfg)
     }
 
+    pub fn pii_column_count(&self) -> usize {
+        self.exact.len()
+    }
+
     pub fn is_pii(&self, column: &str) -> bool {
         let c = column.to_ascii_lowercase();
         if self.allow.contains(&c) {
