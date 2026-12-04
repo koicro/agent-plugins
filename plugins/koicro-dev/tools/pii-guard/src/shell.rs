@@ -30,17 +30,98 @@ pub struct Cmd {
 pub struct Analysis {
     pub sqls: Vec<(Dialect, String)>,
     pub problems: Vec<String>,
+    /// データベースのクライアントを実際に呼んでいるコマンドがある
+    pub invoked: bool,
 }
 
 const MAX_DEPTH: usize = 3;
 
-/// 引数のクライアント名を実行しない(表示、検索、編集、パッケージの操作など)コマンド
-const TEXT_ONLY: &[&str] = &[
-    "echo", "printf", "grep", "egrep", "fgrep", "rg", "cat", "which", "whereis", "type", "man",
-    "ls", "head", "tail", "less", "more", "git", "brew", "apt", "apt-get", "dnf", "yum", "pip",
-    "pip3", "npm", "pnpm", "yarn", "find", "sed", "awk", "wc", "diff", "cp", "mv", "rm", "touch",
-    "mkdir", "vim", "nano", "code", "open", "tar", "unzip", "curl", "wget",
+/// クライアントの名前を実行せず、文字として扱うコマンド
+const IGNORED: &[&str] = &[
+    "echo",
+    "printf",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "cat",
+    "which",
+    "whereis",
+    "type",
+    "man",
+    "ls",
+    "head",
+    "tail",
+    "wc",
+    "diff",
+    "less",
+    "more",
+    "systemctl",
+    "service",
+    "journalctl",
+    "brew",
+    "apt",
+    "apt-get",
+    "dnf",
+    "yum",
+    "pip",
+    "pip3",
+    "npm",
+    "pnpm",
+    "yarn",
+    "cp",
+    "mv",
+    "rm",
+    "touch",
+    "mkdir",
+    "ps",
+    "pgrep",
+    "pkill",
+    "kill",
+    "tar",
+    "unzip",
+    "curl",
+    "wget",
+    "open",
+    "code",
+    "vim",
+    "nano",
 ];
+/// 引数のどこかにクライアントの呼び出しを持ちうるコマンド
+const SCANNERS: &[&str] = &["find", "ssh", "eval", "su", "parallel"];
+const CONTAINER_TOOLS: &[&str] = &[
+    "docker",
+    "podman",
+    "nerdctl",
+    "kubectl",
+    "oc",
+    "docker-compose",
+    "compose",
+];
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "ash"];
+/// 文字列として渡されたスクリプトを実行できるコマンド。中のクライアントの呼び出しは検査できない
+const INTERPRETERS: &[&str] = &[
+    "awk", "gawk", "sed", "perl", "python", "python3", "ruby", "node", "php", "lua",
+];
+
+fn base_name(w: &Word) -> &str {
+    w.text.rsplit('/').next().unwrap_or("")
+}
+
+fn is_assignment(w: &Word) -> bool {
+    match w.text.split_once('=') {
+        Some((name, _)) => {
+            !name.is_empty()
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }
+        None => false,
+    }
+}
+
+fn is_nested_script(w: &Word) -> bool {
+    (w.text.contains(char::is_whitespace) || w.expands) && mentions_db_client(&w.text)
+}
 
 pub fn analyze(command: &str) -> Analysis {
     let mut a = Analysis::default();
@@ -50,37 +131,87 @@ pub fn analyze(command: &str) -> Analysis {
 
 fn analyze_into(command: &str, depth: usize, a: &mut Analysis) {
     for cmd in split_commands(command) {
-        // クライアントの名前を、実行ではなく文字として扱うコマンド
-        let head = cmd
-            .words
-            .first()
-            .map(|w| w.text.rsplit('/').next().unwrap_or(""))
-            .unwrap_or("");
-        if TEXT_ONLY.contains(&head) {
-            continue;
-        }
-        for (i, w) in cmd.words.iter().enumerate() {
-            let base = w.text.rsplit('/').next().unwrap_or("");
-            if let Some(client) = Client::from_name(base)
-                && !w.expands
-            {
-                handle_client(client, &cmd.words[i + 1..], a);
+        let words: Vec<&Word> = cmd.words.iter().skip_while(|w| is_assignment(w)).collect();
+        // 最初に見分けられるコマンドの語を探す。sudo や env のような中継のコマンドと、
+        // そのオプションは、見分けられない語として読み飛ばす
+        for (i, w) in words.iter().enumerate() {
+            if w.expands && !w.text.contains(char::is_whitespace) && mentions_db_client(&w.text) {
+                a.problems
+                    .push("変数やコマンド置換の中のクライアントの呼び出しは検査できない".into());
                 continue;
             }
-            // `bash -c "psql ..."` や `ssh host "psql ..."` のように、引数の文字列の中にある呼び出し
-            if (w.text.contains(char::is_whitespace) || w.expands) && mentions_db_client(&w.text) {
-                if depth >= MAX_DEPTH {
-                    a.problems.push(
-                        "入れ子が深すぎて、データベースのクライアントの呼び出しを検査できない"
-                            .into(),
-                    );
-                } else if w.expands && !w.text.contains(char::is_whitespace) {
-                    a.problems.push(
-                        "変数やコマンド置換の中のクライアントの呼び出しは検査できない".into(),
-                    );
-                } else {
-                    analyze_into(&w.text, depth + 1, a);
+            if w.expands {
+                continue;
+            }
+            let base = base_name(w);
+            let rest = &words[i + 1..];
+            if let Some(client) = Client::from_name(base) {
+                a.invoked = true;
+                handle_client(client, rest, a);
+                break;
+            }
+            if IGNORED.contains(&base) {
+                break;
+            }
+            if base == "git" {
+                // git は、-c や別名で任意のコマンドを実行できる
+                let risky = rest
+                    .iter()
+                    .any(|x| x.text == "-c" || x.text.starts_with('!'));
+                if risky && rest.iter().any(|x| mentions_db_client(&x.text)) {
+                    a.problems
+                        .push("git の別名などの中のクライアントの呼び出しは検査できない".into());
                 }
+                break;
+            }
+            if INTERPRETERS.contains(&base) {
+                if rest.iter().any(|x| mentions_db_client(&x.text)) {
+                    a.problems.push(format!(
+                        "{base} の中のクライアントの呼び出しは検査できない。クライアントを直接呼ぶ"
+                    ));
+                }
+                break;
+            }
+            let container = CONTAINER_TOOLS.contains(&base);
+            let runs_command = container
+                && rest
+                    .iter()
+                    .any(|x| matches!(x.text.as_str(), "exec" | "run" | "--"));
+            if SHELLS.contains(&base) || SCANNERS.contains(&base) || runs_command {
+                scan_rest(rest, container, depth, a);
+                break;
+            }
+            if container {
+                break;
+            }
+        }
+    }
+}
+
+/// 引数のどこかにあるクライアントの呼び出しと、引数の文字列に入れ子になった呼び出しを探す
+fn scan_rest(rest: &[&Word], container: bool, depth: usize, a: &mut Analysis) {
+    for (j, x) in rest.iter().enumerate() {
+        if !x.expands
+            && let Some(client) = Client::from_name(base_name(x))
+        {
+            // `docker run -d --name db mysql` の mysql は、イメージの名前であり、呼び出しではない
+            if container && j + 1 == rest.len() {
+                continue;
+            }
+            a.invoked = true;
+            handle_client(client, &rest[j + 1..], a);
+            return;
+        }
+        if is_nested_script(x) {
+            if depth >= MAX_DEPTH {
+                a.problems.push(
+                    "入れ子が深すぎて、データベースのクライアントの呼び出しを検査できない".into(),
+                );
+            } else if x.expands && !x.text.contains(char::is_whitespace) {
+                a.problems
+                    .push("変数やコマンド置換の中のクライアントの呼び出しは検査できない".into());
+            } else {
+                analyze_into(&x.text, depth + 1, a);
             }
         }
     }
@@ -108,7 +239,7 @@ impl Client {
     }
 }
 
-fn handle_client(client: Client, args: &[Word], a: &mut Analysis) {
+fn handle_client(client: Client, args: &[&Word], a: &mut Analysis) {
     match client {
         Client::Psql => handle_psql(args, a),
         Client::Mysql => handle_mysql(args, a),
@@ -155,7 +286,7 @@ fn push_sql(d: Dialect, w: Option<&Word>, a: &mut Analysis) {
 const NEEDS_STDIN: &str =
     "標準入力やファイルから SQL を渡す形は検査できない。-c (mysql は -e) で SQL を文字列として渡す";
 
-fn handle_psql(args: &[Word], a: &mut Analysis) {
+fn handle_psql(args: &[&Word], a: &mut Analysis) {
     // 値を取るオプション(c と f は別に扱う)
     const TAKES_ARG: &str = "dhpUoFLPRTv";
     let mut have_sql = false;
@@ -178,7 +309,7 @@ fn handle_psql(args: &[Word], a: &mut Analysis) {
                             expands: args[i - 1].expands,
                         }),
                         None => {
-                            let w = args.get(i).cloned();
+                            let w = args.get(i).map(|w| (*w).clone());
                             i += 1;
                             w
                         }
@@ -204,7 +335,7 @@ fn handle_psql(args: &[Word], a: &mut Analysis) {
                 if ch == 'c' || ch == 'f' || TAKES_ARG.contains(ch) {
                     let rest: String = chars[k..].iter().collect();
                     let w = if rest.is_empty() {
-                        let w = args.get(i).cloned();
+                        let w = args.get(i).map(|w| (*w).clone());
                         i += 1;
                         w
                     } else {
@@ -254,7 +385,7 @@ fn handle_psql_sql(w: Option<&Word>, a: &mut Analysis) {
     push_sql(Dialect::Postgres, Some(w), a);
 }
 
-fn handle_mysql(args: &[Word], a: &mut Analysis) {
+fn handle_mysql(args: &[&Word], a: &mut Analysis) {
     // 値を取らない短いオプション(-Bse のようにまとめて書かれる)
     const NO_ARG: &str = "BNsrtvVEiqCAGT";
     let mut have_sql = false;
@@ -277,7 +408,7 @@ fn handle_mysql(args: &[Word], a: &mut Analysis) {
                             expands: args[i - 1].expands,
                         }),
                         None => {
-                            let w = args.get(i).cloned();
+                            let w = args.get(i).map(|w| (*w).clone());
                             i += 1;
                             w
                         }
@@ -294,7 +425,7 @@ fn handle_mysql(args: &[Word], a: &mut Analysis) {
                 // -e "SQL" または -e"SQL"
                 have_sql = true;
                 let w = if rest.is_empty() {
-                    let w = args.get(i).cloned();
+                    let w = args.get(i).map(|w| (*w).clone());
                     i += 1;
                     w
                 } else {
@@ -310,7 +441,7 @@ fn handle_mysql(args: &[Word], a: &mut Analysis) {
             {
                 // -Bse "SQL"
                 have_sql = true;
-                let w = args.get(i).cloned();
+                let w = args.get(i).map(|w| (*w).clone());
                 i += 1;
                 push_sql(Dialect::MySql, w.as_ref(), a);
             }

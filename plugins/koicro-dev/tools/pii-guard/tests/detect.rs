@@ -87,6 +87,30 @@ fn credit_card_requires_luhn_prefix_and_is_not_a_test_number() {
 }
 
 #[test]
+fn credit_card_next_to_other_numbers() {
+    let card = with_luhn("453201511283036");
+    for text in [
+        format!("1 {card}"),
+        format!("order 77 {card}"),
+        format!("{card} 99"),
+        format!("2024-01-15 {card}"),
+        format!(
+            "12 {} {} {} {}",
+            &card[0..4],
+            &card[4..8],
+            &card[8..12],
+            &card[12..16]
+        ),
+    ] {
+        let k = kinds(&text);
+        assert!(k.contains(&("credit_card", true)), "{text} -> {k:?}");
+    }
+    // 取り出した範囲は、カード番号の部分だけ
+    let (t, _) = redact(&format!("order 77 {card} end"));
+    assert_eq!(t, "order 77 [REDACTED:credit_card] end");
+}
+
+#[test]
 fn my_number_is_weak_and_checked() {
     let n = with_my_number_check("12345678901");
     assert_eq!(kinds(&n), [("my_number", false)]);

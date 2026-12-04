@@ -13,6 +13,10 @@ const GUIDE: &str = "個人情報が Claude のコンテキストに入らない
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
+    if mode == "run" {
+        // hook の入力ではなく、実行するコマンドの標準入力をそのまま渡す
+        run(std::env::args().nth(2));
+    }
     let mut input = String::new();
     if std::io::stdin().read_to_string(&mut input).is_err() {
         fail("標準入力を読めない");
@@ -60,19 +64,80 @@ fn pre(v: &Value) {
     let mut reasons: Vec<String> = analysis.problems.clone();
     for (dialect, text) in &analysis.sqls {
         reasons.extend(sql::check(text, *dialect, &cfg));
-    }
-    let mut kinds: Vec<&str> = detect::find(cmd).iter().map(|f| f.kind).collect();
-    kinds.sort();
-    kinds.dedup();
-    for k in kinds {
-        reasons.push(format!(
-            "コマンドに個人情報や認証情報の形の値 ({k}) が含まれる。値を書かず、内部の ID かプレースホルダーを使う"
-        ));
+        // 接続先のホストや URL を誤って検出しないよう、値の形は SQL の中だけで探す
+        let mut kinds: Vec<&str> = detect::find(text).iter().map(|f| f.kind).collect();
+        kinds.sort();
+        kinds.dedup();
+        for k in kinds {
+            reasons.push(format!(
+                "SQL に個人情報や認証情報の形の値 ({k}) が含まれる。値を書かず、内部の ID かプレースホルダーを使う"
+            ));
+        }
     }
     reasons.dedup();
     if !reasons.is_empty() {
-        deny(&reasons);
+        return deny(&reasons);
     }
+    if analysis.invoked {
+        rewrite(v, cmd);
+    }
+}
+
+/// 実行するコマンドを、出力を伏せ字にして返す `pii-guard run` で包む。
+/// 失敗したコマンドの出力は PostToolUse の hook で置き換えられないため、実行の時点で伏せる。
+fn rewrite(v: &Value, cmd: &str) {
+    let Ok(exe) = std::env::current_exe() else {
+        return deny(&["pii-guard の実行ファイルの場所を取得できないため止める".to_string()]);
+    };
+    let prefix = format!("{} run ", shell_quote(&exe.to_string_lossy()));
+    if cmd.starts_with(&prefix) {
+        return;
+    }
+    let mut input = v["tool_input"].clone();
+    input["command"] = Value::String(format!("{prefix}{}", shell_quote(cmd)));
+    let out = json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "updatedInput": input,
+    }});
+    println!("{out}");
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// `bash -c <command>` を実行し、標準出力と標準エラー出力の個人情報の形の値を伏せ字にして出す。
+/// 終了コードはそのまま返す。出力は終了まで溜めてから出す。
+fn run(command: Option<String>) -> ! {
+    let Some(command) = command else {
+        fail("使い方 pii-guard run <command>")
+    };
+    let out = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(&command)
+        .stdin(std::process::Stdio::inherit())
+        .output()
+        .or_else(|_| {
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&command)
+                .stdin(std::process::Stdio::inherit())
+                .output()
+        });
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => fail(&format!("コマンドを実行できない ({e})")),
+    };
+    use std::io::Write;
+    let (stdout, _) = detect::redact(&String::from_utf8_lossy(&out.stdout));
+    let (stderr, _) = detect::redact(&String::from_utf8_lossy(&out.stderr));
+    let _ = std::io::stdout().write_all(stdout.as_bytes());
+    let _ = std::io::stderr().write_all(stderr.as_bytes());
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&out.status);
+    #[cfg(not(unix))]
+    let signal: Option<i32> = None;
+    exit(out.status.code().or(signal.map(|s| 128 + s)).unwrap_or(1));
 }
 
 fn deny(reasons: &[String]) {

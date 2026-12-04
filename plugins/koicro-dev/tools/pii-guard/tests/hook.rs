@@ -38,17 +38,130 @@ fn denied(out: &str) -> Option<String> {
         .then(|| h["permissionDecisionReason"].as_str().unwrap().to_string())
 }
 
+/// 書き換えられたコマンド(updatedInput.command)。書き換えがなければ None
+fn rewritten(out: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(out).ok()?;
+    v["hookSpecificOutput"]["updatedInput"]["command"]
+        .as_str()
+        .map(String::from)
+}
+
 #[test]
-fn pre_allows_safe_queries_silently() {
+fn pre_rewrites_safe_client_calls_and_ignores_other_commands() {
     for cmd in [
         "psql -c 'SELECT COUNT(*) FROM users'",
         "mysql -e 'SELECT status, COUNT(*) FROM orders GROUP BY status'",
+        // 接続先のホストと URL は、個人情報として扱わない
+        "psql -h 52.1.2.3 -U app -c 'select 1'",
+        "psql postgresql://app:pw@db.corp.com/prod -c 'select 1'",
+    ] {
+        let (code, out, err) = run("pre", &pre_input(cmd), None);
+        assert_eq!(code, 0, "{cmd} {err}");
+        assert!(denied(&out).is_none(), "{cmd}");
+        assert!(rewritten(&out).unwrap().contains(" run "), "{cmd}");
+    }
+    for cmd in [
         "ls -la",
         "git status",
+        "echo psql",
+        "systemctl restart mysql",
+        "docker restart mysql",
     ] {
         let (code, out, err) = run("pre", &pre_input(cmd), None);
         assert_eq!((code, out.as_str()), (0, ""), "{cmd} {err}");
     }
+}
+
+#[test]
+fn pre_keeps_the_other_tool_input_fields() {
+    let input = json!({"tool_name":"Bash","tool_input":{"command":"psql -c 'select 1'","description":"d","timeout":5000}});
+    let (_, out, _) = run("pre", &input, None);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["updatedInput"]["description"], "d");
+    assert_eq!(v["hookSpecificOutput"]["updatedInput"]["timeout"], 5000);
+}
+
+/// 書き換えたコマンドを実際に実行しても、出力が伏せ字になり、終了コードが保たれる(失敗したコマンドを含む)
+#[test]
+fn rewritten_command_redacts_output_and_keeps_the_exit_code() {
+    let dir = std::env::temp_dir().join(format!("pii-guard-run-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake = dir.join("psql");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\necho \"args: $*\"\necho 'ERROR: Key (email)=(taro@corp.co.jp) already exists.' >&2\nexit 3\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (_, out, _) = run(
+        "pre",
+        &pre_input("psql -c \"select 'it''s'\" 2>&1 >/dev/null; psql -c 'select 1'"),
+        None,
+    );
+    // 先頭の呼び出しの出力を捨てても、書き換えは全体を包むので、2 つ目の結果の終了コードが返る
+    let cmd = rewritten(&out).unwrap();
+    let o = Command::new("bash")
+        .arg("-c")
+        .arg(&cmd)
+        .env(
+            "PATH",
+            format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        stderr.contains("Key (email)=([REDACTED:email]) already exists."),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("taro@corp.co.jp"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn rewritten_command_preserves_quotes_in_the_original() {
+    let dir = std::env::temp_dir().join(format!("pii-guard-q-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake = dir.join("psql");
+    std::fs::write(&fake, "#!/bin/sh\nprintf '%s|' \"$@\"\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (_, out, _) = run(
+        "pre",
+        &pre_input("psql -c \"select 'a b' as x\" -d prod"),
+        None,
+    );
+    let o = Command::new("bash")
+        .arg("-c")
+        .arg(rewritten(&out).unwrap())
+        .env(
+            "PATH",
+            format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "-c|select 'a b' as x|-d|prod|"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn run_without_a_command_exits_2() {
+    let o = Command::new(env!("CARGO_BIN_EXE_pii-guard"))
+        .arg("run")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
 }
 
 #[test]
@@ -96,7 +209,7 @@ fn pre_reads_project_config_and_fails_closed_on_a_broken_one() {
         &pre_input("psql -c 'SELECT name FROM roles LIMIT 1'"),
         Some(&dir),
     );
-    assert_eq!(out, "");
+    assert!(denied(&out).is_none() && rewritten(&out).is_some());
 
     std::fs::write(&cfg, "{ broken").unwrap();
     let (_, out, _) = run("pre", &pre_input("psql -c 'SELECT 1'"), Some(&dir));

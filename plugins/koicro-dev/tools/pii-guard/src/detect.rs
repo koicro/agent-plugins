@@ -22,7 +22,8 @@ static PHONE_INTL: LazyLock<Regex> =
 static PHONE_JP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"0\d{1,4}-\d{1,4}-\d{3,4}").unwrap());
 static MOBILE_BARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"0[789]0\d{8}").unwrap());
-static CARD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d(?:[ -]?\d){12,18}").unwrap());
+/// 数字の列。空白かハイフン 1 つで区切られた数字のまとまりも 1 つの列とする
+static DIGIT_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(?:[ -]\d+)*").unwrap());
 static MY_NUMBER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\d{4}[ -]?\d{4}[ -]?\d{4}").unwrap());
 static IPV4: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:\d{1,3}\.){3}\d{1,3}").unwrap());
@@ -79,18 +80,8 @@ pub fn find(text: &str) -> Vec<Finding> {
             found.push(f("iban", m.start(), m.end(), true));
         }
     }
-    for m in CARD.find_iter(text) {
-        if !bounded(text, m.start(), m.end(), |c| c.is_ascii_digit()) {
-            continue;
-        }
-        let digits: String = m.as_str().chars().filter(char::is_ascii_digit).collect();
-        if (13..=19).contains(&digits.len())
-            && matches!(digits.as_bytes()[0], b'3'..=b'6')
-            && luhn_ok(&digits)
-            && !TEST_CARDS.contains(&digits.as_str())
-        {
-            found.push(f("credit_card", m.start(), m.end(), true));
-        }
+    for run in DIGIT_RUN.find_iter(text) {
+        found.extend(cards_in_run(run.start(), run.as_str()));
     }
     for m in PHONE_INTL.find_iter(text).chain(PHONE_JP.find_iter(text)) {
         if !bounded(text, m.start(), m.end(), |c| c.is_ascii_digit()) {
@@ -180,6 +171,58 @@ fn bounded(text: &str, start: usize, end: usize, bad: impl Fn(char) -> bool) -> 
     let before = text[..start].chars().next_back();
     let after = text[end..].chars().next();
     !before.is_some_and(&bad) && !after.is_some_and(&bad)
+}
+
+/// 数字の列を区切りで分けたまとまりの、連続する範囲のうち、カード番号として成り立つものを返す。
+/// 直前や直後に別の数字が連なっていても、その部分だけを取り出せるようにするため、範囲を総当たりする。
+fn cards_in_run(offset: usize, run: &str) -> Vec<Finding> {
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut start = None;
+    for (i, c) in run.char_indices() {
+        match (c.is_ascii_digit(), start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                groups.push((s, i));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        groups.push((s, run.len()));
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < groups.len() {
+        let mut hit = None;
+        let mut digits = String::new();
+        for (j, g) in groups.iter().enumerate().skip(i) {
+            digits.push_str(&run[g.0..g.1]);
+            if digits.len() > 19 {
+                break;
+            }
+            if (13..=19).contains(&digits.len())
+                && matches!(digits.as_bytes()[0], b'3'..=b'6')
+                && luhn_ok(&digits)
+                && !TEST_CARDS.contains(&digits.as_str())
+            {
+                hit = Some(j); // 最も長い範囲を採る
+            }
+        }
+        match hit {
+            Some(j) => {
+                out.push(f(
+                    "credit_card",
+                    offset + groups[i].0,
+                    offset + groups[j].1,
+                    true,
+                ));
+                i = j + 1;
+            }
+            None => i += 1,
+        }
+    }
+    out
 }
 
 /// 前後が「区切り(空白かハイフン)と数字」で続いているか

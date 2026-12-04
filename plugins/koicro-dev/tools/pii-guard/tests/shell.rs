@@ -114,6 +114,62 @@ fn unrelated_commands_are_ignored() {
 }
 
 #[test]
+fn client_names_used_as_plain_arguments_are_not_calls() {
+    for cmd in [
+        "systemctl restart mysql",
+        "sudo systemctl restart mysql",
+        "sudo -u root service mysql status",
+        "docker restart mysql",
+        "docker logs mysql",
+        "docker run -d --name db mysql",
+        "git commit -m \"fix psql timeout\"",
+        "brew services start mysql",
+        "pkill mysql",
+        "grep -r 'psql -c' docs",
+    ] {
+        let a = analyze(cmd);
+        assert!(
+            a.sqls.is_empty() && a.problems.is_empty() && !a.invoked,
+            "{cmd}"
+        );
+    }
+}
+
+#[test]
+fn calls_behind_executors_are_found() {
+    let one = [(Dialect::Postgres, "select 1".to_string())];
+    for cmd in [
+        "find . -maxdepth 0 -exec psql -c 'select 1' {} +",
+        "sudo -u postgres psql -c 'select 1'",
+        "xargs psql -c 'select 1'",
+        "ssh host psql -c 'select 1'",
+        "ssh host \"psql -c 'select 1'\"",
+        "docker exec -it db psql -c 'select 1'",
+        "docker run --rm postgres:16 psql -h h -c 'select 1'",
+        "kubectl exec pod -- psql -c 'select 1'",
+        "eval \"psql -c 'select 1'\"",
+        "sh -c \"psql -c 'select 1'\"",
+        "env PGHOST=h psql -c 'select 1'",
+    ] {
+        assert_eq!(sqls(cmd), one, "{cmd}");
+        assert!(analyze(cmd).invoked, "{cmd}");
+    }
+}
+
+#[test]
+fn scripts_that_embed_a_client_call_cannot_be_inspected() {
+    for cmd in [
+        "awk 'BEGIN{system(\"psql -c select\\ 1\")}'",
+        "python3 -c \"import os; os.system('psql -c x')\"",
+        "git -c alias.x='!psql -c x' x",
+        "docker exec db sh -c '$PSQL -c x'",
+        "$PSQL -c x",
+    ] {
+        assert!(problems(cmd) >= 1, "{cmd}");
+    }
+}
+
+#[test]
 fn nesting_limit_fails_closed() {
     let deep = "sh -c \"sh -c \\\"sh -c \\\\\\\"sh -c 'psql -c select\\\\ 1'\\\\\\\"\\\"\"";
     // 深すぎる入れ子は検査できないため問題になる
