@@ -1,6 +1,7 @@
 name: pii-guard
 on:
   push:
+    branches: [main]
     paths: ["plugins/koicro-dev/tools/pii-guard/**", ".github/workflows/pii-guard.yml"]
   pull_request:
     paths: ["plugins/koicro-dev/tools/pii-guard/**", ".github/workflows/pii-guard.yml"]
