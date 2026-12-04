@@ -34,9 +34,15 @@ pub struct Analysis {
     pub problems: Vec<String>,
     /// データベースのクライアントを実際に呼んでいるコマンドがある
     pub invoked: bool,
+    /// 呼び出しが、PATH の先頭に置いた代替の実行ファイル(shim)を通らない。
+    /// 絶対パス、sudo、ssh、コンテナの中の呼び出しなどが該当する
+    pub needs_wrap: bool,
 }
 
 const MAX_DEPTH: usize = 3;
+
+/// 実行する先の PATH を変える、または別のマシンやコンテナで実行するコマンド
+const RESETS_PATH: &[&str] = &["sudo", "doas", "su", "runuser", "chroot", "nsenter"];
 
 /// クライアントの名前を実行せず、文字として扱うコマンド
 const IGNORED: &[&str] = &[
@@ -136,6 +142,7 @@ fn analyze_into(command: &str, depth: usize, a: &mut Analysis) {
         let words: Vec<&Word> = cmd.words.iter().skip_while(|w| is_assignment(w)).collect();
         // 標準入力の内容をコマンドとして実行するコマンド
         let mut runs_stdin = false;
+        let mut path_changed = false;
         // 最初に見分けられるコマンドの語を探す。sudo や env のような中継のコマンドと、
         // そのオプションは、見分けられない語として読み飛ばす
         for (i, w) in words.iter().enumerate() {
@@ -151,8 +158,12 @@ fn analyze_into(command: &str, depth: usize, a: &mut Analysis) {
             let rest = &words[i + 1..];
             if let Some(client) = Client::from_name(base) {
                 a.invoked = true;
+                a.needs_wrap |= path_changed || w.text.contains('/');
                 handle_client(client, rest, a);
                 break;
+            }
+            if RESETS_PATH.contains(&base) {
+                path_changed = true;
             }
             if IGNORED.contains(&base) {
                 break;
@@ -183,7 +194,9 @@ fn analyze_into(command: &str, depth: usize, a: &mut Analysis) {
                     .any(|x| matches!(x.text.as_str(), "exec" | "run" | "--"));
             if SHELLS.contains(&base) || SCANNERS.contains(&base) || runs_command {
                 runs_stdin = true;
-                scan_rest(rest, container, depth, a);
+                // ssh とコンテナの中の呼び出しは、この PATH の shim を通らない
+                path_changed |= container || matches!(base, "ssh" | "su");
+                scan_rest(rest, container, path_changed, depth, a);
                 break;
             }
             if container {
@@ -212,7 +225,7 @@ fn analyze_into(command: &str, depth: usize, a: &mut Analysis) {
 }
 
 /// 引数のどこかにあるクライアントの呼び出しと、引数の文字列に入れ子になった呼び出しを探す
-fn scan_rest(rest: &[&Word], container: bool, depth: usize, a: &mut Analysis) {
+fn scan_rest(rest: &[&Word], container: bool, path_changed: bool, depth: usize, a: &mut Analysis) {
     for (j, x) in rest.iter().enumerate() {
         if !x.expands
             && let Some(client) = Client::from_name(base_name(x))
@@ -222,6 +235,7 @@ fn scan_rest(rest: &[&Word], container: bool, depth: usize, a: &mut Analysis) {
                 continue;
             }
             a.invoked = true;
+            a.needs_wrap |= path_changed || x.text.contains('/');
             handle_client(client, &rest[j + 1..], a);
             return;
         }
@@ -235,6 +249,8 @@ fn scan_rest(rest: &[&Word], container: bool, depth: usize, a: &mut Analysis) {
                     .push("変数やコマンド置換の中のクライアントの呼び出しは検査できない".into());
             } else {
                 analyze_into(&x.text, depth + 1, a);
+                // ssh やコンテナの中の文字列に書かれた呼び出しも、shim を通らない
+                a.needs_wrap |= path_changed && a.invoked;
             }
         }
     }

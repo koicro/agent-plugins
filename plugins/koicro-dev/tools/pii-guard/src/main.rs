@@ -17,6 +17,10 @@ fn main() {
         // hook の入力ではなく、実行するコマンドの標準入力をそのまま渡す
         run(std::env::args().nth(2));
     }
+    if mode == "exec" {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        exec(&args);
+    }
     let mut input = String::new();
     if std::io::stdin().read_to_string(&mut input).is_err() {
         fail("標準入力を読めない");
@@ -78,7 +82,9 @@ fn pre(v: &Value) {
     if !reasons.is_empty() {
         return deny(&reasons);
     }
-    if analysis.invoked {
+    // 呼び出しが shim を通るときは、コマンドを変えずに、shim が出力を伏せる(許可ルールがそのまま効く)。
+    // 通らない形(絶対パス、sudo、ssh、コンテナ、PATH の変更)は、コマンドを包む
+    if analysis.invoked && (analysis.needs_wrap || cmd.contains("PATH=")) {
         rewrite(v, cmd);
     }
 }
@@ -128,6 +134,11 @@ fn run(command: Option<String>) -> ! {
         Ok(o) => o,
         Err(e) => fail(&format!("コマンドを実行できない ({e})")),
     };
+    finish(out)
+}
+
+/// 標準出力と標準エラー出力を伏せ字にして出し、終了コードをそのまま返す
+fn finish(out: std::process::Output) -> ! {
     use std::io::Write;
     let (stdout, _) = detect::redact(&String::from_utf8_lossy(&out.stdout));
     let (stderr, _) = detect::redact(&String::from_utf8_lossy(&out.stderr));
@@ -192,4 +203,48 @@ fn post(v: &Value) {
         "additionalContext": note,
     }});
     println!("{out}");
+}
+
+/// `pii-guard exec <名前> [引数...]` PATH の中の、shim のディレクトリを除いた最初の `<名前>` を実行し、
+/// 出力を伏せ字にして返す。`psql` などの shim から呼ばれる
+fn exec(args: &[String]) -> ! {
+    let Some((name, rest)) = args.split_first() else {
+        fail("使い方 pii-guard exec <名前> [引数...]")
+    };
+    if name.contains('/') {
+        fail("exec の名前にパスは指定できない");
+    }
+    let skip = std::env::var_os("PII_GUARD_SHIM_DIR").and_then(|d| std::fs::canonicalize(d).ok());
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found = std::env::split_paths(&path).find_map(|dir| {
+        if skip.is_some() && std::fs::canonicalize(&dir).ok() == skip {
+            return None;
+        }
+        let candidate = dir.join(name);
+        is_executable(&candidate).then_some(candidate)
+    });
+    let Some(real) = found else {
+        eprintln!("pii-guard {name}: command not found");
+        exit(127);
+    };
+    match std::process::Command::new(&real)
+        .args(rest)
+        .stdin(std::process::Stdio::inherit())
+        .output()
+    {
+        Ok(out) => finish(out),
+        Err(e) => fail(&format!("{} を実行できない ({e})", real.display())),
+    }
+}
+
+fn is_executable(p: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
 }

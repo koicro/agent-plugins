@@ -57,9 +57,28 @@ build() {
   [ -x "$bin" ]
 }
 
+# psql などと同じ名前の代替の実行ファイル(shim)を作る。shim は、元の実行ファイルを実行して、
+# 出力の個人情報の形の値を伏せ字にする。PATH の先頭に置くので、コマンドの文字列を変えずに済み、
+# 利用者の許可ルール(Bash(psql:*) など)がそのまま効く
+shims=$data/shims-$key
+make_shims() {
+  case "$bin$shims" in
+    *\'*) echo "pii-guard: パスに ' が含まれるため、shim を作らない" >&2; return 1 ;;
+  esac
+  mkdir -p "$shims" || return 1
+  for name in psql mysql mariadb pg_dump pg_dumpall mysqldump mariadb-dump; do
+    printf '#!/bin/sh\nPII_GUARD_SHIM_DIR=%s exec %s exec %s "$@"\n' "'$shims'" "'$bin'" "$name" \
+      > "$shims/$name.tmp" || return 1
+    chmod 755 "$shims/$name.tmp" && mv "$shims/$name.tmp" "$shims/$name" || return 1
+  done
+  if [ -n "$CLAUDE_ENV_FILE" ]; then
+    printf 'export PATH=%s:"$PATH"\n' "'$shims'" >> "$CLAUDE_ENV_FILE" || return 1
+  fi
+}
+
 case "$mode" in
   ensure)
-    if build; then exit 0; fi
+    if build && make_shims; then exit 0; fi
     echo "pii-guard を使えない。データベースのクライアント(psql、mysql など)を使うコマンドは、検査できないため止まる。"
     exit 0
     ;;
