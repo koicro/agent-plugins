@@ -1,0 +1,3 @@
+# test-gate の red-on-base が、テストの結果を JUnit XML で読むため
+[profile.ci.junit]
+path = "junit.xml"

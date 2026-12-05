@@ -1,0 +1,149 @@
+# test-gate
+
+PR で変更した実装が、テストで確かめられていることを検査する。判定は決定的で、同じ入力は常に同じ結果になる。
+
+## 検査
+
+| 検査 | 確かめること | 落ちる例 |
+|---|---|---|
+| `diff-coverage` | 変更した実装の行が、すべてテストで実行されている | 新しい分岐を通るテストがない |
+| `red-on-base` | 新しく足したテストが、base の実装に対して失敗する(結果が出ない場合を含む)。実装を変えたのに新しいテストがなければ落ちる | 振る舞いを変えたのに、既存の振る舞いしか確かめないテストを足した |
+| `mutants` | 変更した行に作ったミュータント(わざと入れたバグ)を、テストが検出する | 新しい関数を呼ぶだけで、結果を確かめないテスト |
+
+テストを実装より先に書いたかという作業の順序は、成果物からは確かめられないため、検査しない。
+
+`red-on-base` は、新しい関数を呼ぶテストについては、base でビルドや読み込みに失敗するだけで通る。そのテストが結果を確かめているかは `mutants` が受け持つ。逆に、定数やデータだけの変更にはミュータントが作られないため、`mutants` では確かめられず、`red-on-base` が受け持つ。
+
+## 仕組み
+
+言語に依存する部分は、プロジェクトの設定のコマンドと、ミューテーションテストの道具のアダプタだけにしている。
+
+- カバレッジは lcov で、テストの結果は JUnit XML で受け取る。どちらも多くの言語の道具が出せる形式なので、言語を足すときは設定のコマンドを書くだけで済む
+- ミューテーションテストには共通の形式が普及していないため、道具ごとにアダプタ(`src/adapters/`)を持つ。アダプタがするのは、ミュータントの候補の一覧(ファイルと行の範囲)を返すことと、選ばれたものを試して生き残ったものを返すことの 2 つだけ。どれを試すかは共通の部分が決める
+
+### red-on-base のツリー
+
+テストのコマンドを 3 回実行する。どのツリーも head から作るので、テストの実行に使う設定(`.config/nextest.toml` など)は、base でも head のものを使う。
+
+| ツリー | 実装 | テスト | 使い方 |
+|---|---|---|---|
+| head | head | head | 新しいテストを求める |
+| base | base | base | head にしかないテストを、新しいテストとする |
+| 組み合わせ | base | head | 新しいテストが失敗するかを見る |
+
+実装とテストの区別は、設定の glob で決める。テストの glob に一致するファイルは、実装の glob に一致しても実装とみなさない(Go の `*_test.go` など)。実装と同じファイルに書いたテスト(Rust の `#[cfg(test)]` など)は、実装と切り離せないため、新しいテストとして扱えない。
+
+### mutants の上限
+
+変更した行と重なるミュータントだけを対象にし、行ごとに 1 つ、PR ごとに `max` 個まで試す。多すぎるときは、ファイルと行の順に並べて等間隔に選ぶ。同じ差分からは常に同じミュータントを選ぶ。
+
+時間は、おおよそ `max` × テスト全体の時間で頭打ちになる。同じ行に作る 2 つ目以降のミュータントは、その行が確かめられていないことを示すうえで、新しい情報をほとんど足さないため、行ごとに 1 つに絞っている。
+
+## 使い方
+
+### 設定
+
+プロジェクトのディレクトリに `test-gate.toml` を置く。パスと glob は、そのディレクトリからの相対パス。
+
+```toml
+implementation = ["src/**"]   # 実装のファイル
+tests = ["tests/**"]          # テストのファイル
+# テストをすべて実行し、JUnit XML を $TEST_GATE_JUNIT に書き出す。終了コードは問わない
+test_command = "..."
+# テストを実行してカバレッジを測り、lcov を $TEST_GATE_LCOV に書き出す。失敗すると検査を実行できない
+coverage_command = "..."
+
+[mutants]
+tool = "cargo-mutants"        # cargo-mutants または mutmut
+max = 20                      # 1 つの PR で試すミュータントの上限(既定は 20)
+```
+
+### ワークフロー
+
+呼び出し元のリポジトリに、次のようなワークフローを置く。`setup` はシェルのコマンドで、言語のツールチェーンや依存を入れる。`setup-coverage`、`setup-tests`、`setup-mutants` は、それぞれの検査だけで実行する。
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+jobs:
+  test-gate:
+    uses: koicro/agent-plugins/.github/workflows/test-gate.yml@<コミット>
+    with:
+      project: path/to/project
+      setup: ...
+```
+
+振る舞いを変えない PR(リファクタリングなど)には、ラベル `no-behavior-change` を付けると、`red-on-base` だけを省く。`diff-coverage` と `mutants` は省かない。
+
+ブランチの保護で、3 つの検査を必須にする。
+
+## 言語ごとの設定
+
+### Rust
+
+JUnit XML は cargo-nextest で、lcov は cargo-llvm-cov で出す。プロジェクトに `.config/nextest.toml` を置く。
+
+```toml
+[profile.ci.junit]
+path = "junit.xml"
+```
+
+```toml
+implementation = ["src/**"]
+tests = ["tests/**"]
+test_command = "rm -f target/nextest/ci/junit.xml; cargo nextest run --locked --profile ci --no-fail-fast; cp target/nextest/ci/junit.xml \"$TEST_GATE_JUNIT\""
+coverage_command = "cargo llvm-cov --locked --lcov --output-path \"$TEST_GATE_LCOV\""
+
+[mutants]
+tool = "cargo-mutants"
+```
+
+```yaml
+      setup-coverage: |
+        rustup component add llvm-tools-preview
+        cargo install cargo-llvm-cov --locked --version 0.9.3
+      setup-tests: cargo install cargo-nextest --locked --version 0.9.152
+      setup-mutants: cargo install cargo-mutants --locked --version 27.1.0
+```
+
+cargo-mutants は、ソースのツリーの上でそのまま変異させる(`--in-place`)。テストがクレートの外のファイルを参照していても動くようにするため。
+
+### Python
+
+JUnit XML は pytest で、lcov は coverage.py で出す。ミューテーションテストは mutmut(3.x)で、`pyproject.toml` に `[tool.mutmut]` の `source_paths` を書く。mutmut は `mutants/` に作業用の複製を作るので、pytest の `testpaths` でテストの場所を限り、`mutants/` を `.gitignore` に入れる。
+
+```toml
+implementation = ["src/**/*.py"]
+tests = ["tests/**"]
+test_command = "pytest -q --junitxml=\"$TEST_GATE_JUNIT\""
+coverage_command = "coverage run --source=src -m pytest -q && coverage lcov -o \"$TEST_GATE_LCOV\""
+
+[mutants]
+tool = "mutmut"
+```
+
+```yaml
+      setup: |
+        python3 -m venv "$RUNNER_TEMP/venv"
+        "$RUNNER_TEMP/venv/bin/pip" install -e . pytest coverage mutmut
+        echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+```
+
+coverage.py は、一度も読み込まれないファイルを報告しない。`--source` を付けると、読み込まれないファイルも実行 0 回として報告するので、新しいファイルを読み込むテストがない場合も `diff-coverage` で落ちる。
+
+## 限界
+
+- 等価ミュータント(元のコードと同じ振る舞いになり、どのテストでも検出できないもの)が変更した行に作られると、正しい PR でも `mutants` が落ちる。除外の仕組みは、まだ用意していない
+- `red-on-base` は、既存のテストを書き換えただけの変更を検査しない。仕様の変更を表すテストは、新しいテストとして足す
+- lcov に載らない行(コメントや宣言など)は、`diff-coverage` で判定しない
+- test-gate 自体には test-gate をかけていない。test-gate のテストは中で cargo-llvm-cov や cargo-mutants を呼ぶため、それらの下で入れ子に動かすと、計測用の設定を引き継いで暴走する
+
+## 開発
+
+```bash
+cd tools/test-gate
+cargo test
+```
+
+テストは、一時的な git リポジトリに小さな Rust と Python のプロジェクトを作って、3 つの検査を動かす。cargo-nextest、cargo-llvm-cov、cargo-mutants と、pytest、coverage、mutmut が PATH にある必要がある。
