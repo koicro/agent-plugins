@@ -28,7 +28,8 @@ Claude Code 用のプラグインのマーケットプレイスです。
 プラグインは hook を同梱しています。インストールすると、次の hook が有効になります。
 
 - `PreToolUse` と `PostToolUse` (Bash) データベースのクライアント(`psql`、`mysql` など)を使うコマンドを、`tools/pii-guard` で検査します。個人情報の列や値を含む SQL は実行前に止め、出力の個人情報の形の値は伏せ字にします
-- `SessionStart` `tools/pii-guard` をビルドし、`psql` などと同じ名前の代替の実行ファイル(shim)を PATH の先頭に置きます。`cargo` が必要です。ビルドできない環境では、データベースのクライアントを使うコマンドは止まります。それ以外のコマンドには影響しません
+- `PreToolUse` (Bash) `git push` の前に、`tools/test-gate` でテストの検査をします。違反があれば push を止めます。検査の設定がないリポジトリでは何もしません。検査を実行できないときは、警告して push を通します
+- `SessionStart` `tools/pii-guard` と `tools/test-gate` をビルドし、`psql` などと同じ名前の代替の実行ファイル(shim)を PATH の先頭に置きます。`cargo` が必要です。pii-guard をビルドできない環境では、データベースのクライアントを使うコマンドは止まります。それ以外のコマンドには影響しません
 
 ## 組み合わせ方
 
@@ -60,7 +61,7 @@ Claude Code 用のプラグインのマーケットプレイスです。
 
 ## テストの検査(test-gate)
 
-`tools/test-gate` は、PR で変更した実装がテストで確かめられていることを CI で検査します。検査は 3 つあり、言語によらず同じ仕組みで動きます。
+`plugins/koicro-dev/tools/test-gate` は、PR で変更した実装がテストで確かめられていることを検査します。CI と、Claude Code の `git push` の前(プラグインの hook)で動きます。検査は 3 つあり、言語によらず同じ仕組みで動きます。
 
 - `diff-coverage` 変更した実装の行が、すべてテストで実行されている
 - `red-on-base` 新しく足したテストが、base の実装に対して失敗する。実装を変えたのに新しいテストがない PR も落ちる
@@ -68,7 +69,7 @@ Claude Code 用のプラグインのマーケットプレイスです。
 
 テストを実装より先に書いたかという作業の順序は、コミットなどの成果物からは確かめられないため、検査していません。
 
-再利用可能なワークフロー(`.github/workflows/test-gate.yml`)として、ほかのリポジトリからも呼べます。このリポジトリでは `tools/pii-guard` にかけています(`.github/workflows/test-gate-checks.yml`)。呼び出し方、設定、対応する言語は `tools/test-gate/README.md` にあります。
+再利用可能なワークフロー(`.github/workflows/test-gate.yml`)として、ほかのリポジトリからも呼べます。このリポジトリでは `plugins/koicro-dev/tools/pii-guard` にかけています(`.github/workflows/test-gate-checks.yml`)。呼び出し方、設定、対応する言語は `plugins/koicro-dev/tools/test-gate/README.md` にあります。
 
 ## ライセンス
 

@@ -1,6 +1,6 @@
 name: test-gate
 # PR で変更した実装が、テストで確かめられていることを検査する、再利用可能なワークフロー。
-# 呼び出し方と設定は tools/test-gate/README.md を参照。pull_request のイベントからだけ呼べる。
+# 呼び出し方と設定は plugins/koicro-dev/tools/test-gate/README.md を参照。pull_request のイベントからだけ呼べる。
 on:
   workflow_call:
     inputs:
@@ -76,7 +76,7 @@ jobs:
             git -C "$src" fetch --depth=1 "https://github.com/${TOOL_REPO}.git" "$TOOL_SHA"
             git -C "$src" checkout -q FETCH_HEAD
           fi
-          cargo build --release --locked --manifest-path "$src/tools/test-gate/Cargo.toml" \
+          cargo build --release --locked --manifest-path "$src/plugins/koicro-dev/tools/test-gate/Cargo.toml" \
             --target-dir "$RUNNER_TEMP/test-gate-target"
           echo "TEST_GATE=$RUNNER_TEMP/test-gate-target/release/test-gate" >> "$GITHUB_ENV"
       - name: setup

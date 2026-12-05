@@ -5,7 +5,7 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled]
     paths:
       - "plugins/koicro-dev/tools/pii-guard/**"
-      - "tools/test-gate/**"
+      - "plugins/koicro-dev/tools/test-gate/**"
       - ".github/workflows/test-gate.yml"
       - ".github/workflows/test-gate-checks.yml"
 permissions:

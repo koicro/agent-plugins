@@ -11,5 +11,6 @@ pub mod git;
 pub mod junit;
 pub mod lcov;
 pub mod mutants;
+pub mod push;
 pub mod red;
 pub mod scope;
