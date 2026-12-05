@@ -191,3 +191,39 @@ fn mutants_of_unchanged_functions_are_not_shown() {
         common::report(&out)
     );
 }
+
+/// mutmut は .git の中の作業ツリーで動かし、変更したファイルだけを変異させる。利用者の作業ツリーには何も残さない。
+#[test]
+fn mutmut_runs_outside_the_working_tree_on_changed_files_only() {
+    let repo = repo();
+    repo.commit(&[(
+        "demo/src/demo/other.py",
+        "def triple(x):\n    return x * 3\n",
+    )]);
+    repo.git(&["branch", "-f", "base"]);
+    repo.commit(&[
+        ("demo/src/demo/__init__.py", &format!("{BASE_LIB}{DOUBLE}")),
+        (
+            "demo/tests/test_double.py",
+            "from demo import double\n\n\ndef test_doubles():\n    assert double(3) == 6\n",
+        ),
+    ]);
+    let out = repo.check("mutants", "demo");
+    assert_exit(&out, 0);
+    assert_eq!(
+        repo.git(&["status", "--porcelain", "--ignored"]),
+        "",
+        "{}",
+        common::report(&out)
+    );
+    let work = repo
+        .path()
+        .join(".git/test-gate/mutmut/demo/mutants/src/demo");
+    assert!(
+        work.join("__init__.py.spans").exists(),
+        "{}",
+        common::report(&out)
+    );
+    // mutmut はすべてのファイルを複製し、変異させたファイルにだけ .spans を書く
+    assert!(!work.join("other.py.spans").exists());
+}

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use test_gate::adapters::mutmut::{
-    locate, might_be_in, parse_results, survived, untouched_functions,
+    locate, might_be_in, only_mutate, parse_results, survived, untouched_functions,
 };
 
 #[test]
@@ -143,4 +143,89 @@ fn blank_lines_before_and_after_a_function_in_its_span_are_ignored() {
         untouched_functions(spans, mutated, FILE, &lines(&[8])).unwrap(),
         BTreeSet::from(["x_label".to_string()])
     );
+}
+
+fn files(f: &[&str]) -> Vec<String> {
+    f.iter().map(|s| s.to_string()).collect()
+}
+
+fn mutmut_table(text: &str) -> toml::Table {
+    let table: toml::Table = text.parse().unwrap();
+    table["tool"]["mutmut"].as_table().unwrap().clone()
+}
+
+#[test]
+fn only_mutate_is_added_to_an_existing_mutmut_table() {
+    let pyproject = "[project]\nname = \"demo\"\n\n[tool.mutmut]\nsource_paths = [\"src/\"]\n";
+    let out = only_mutate(Some(pyproject), None, &files(&["src/demo/a.py"]))
+        .unwrap()
+        .unwrap();
+    let table = mutmut_table(&out);
+    assert_eq!(
+        table["only_mutate"].as_array().unwrap(),
+        &[toml::Value::from("src/demo/a.py")]
+    );
+    assert_eq!(
+        table["source_paths"].as_array().unwrap(),
+        &[toml::Value::from("src/")]
+    );
+    let all: toml::Table = out.parse().unwrap();
+    assert_eq!(all["project"]["name"].as_str(), Some("demo"));
+}
+
+#[test]
+fn only_mutate_is_added_when_there_is_no_configuration() {
+    let out = only_mutate(None, None, &files(&["src/a.py", "src/b.py"]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        mutmut_table(&out)["only_mutate"].as_array().unwrap(),
+        &[toml::Value::from("src/a.py"), toml::Value::from("src/b.py")]
+    );
+    let out = only_mutate(
+        Some("[project]\nname = \"demo\"\n"),
+        None,
+        &files(&["src/a.py"]),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(mutmut_table(&out).contains_key("only_mutate"));
+}
+
+#[test]
+fn the_projects_own_only_mutate_is_kept() {
+    let pyproject = "[tool.mutmut]\nonly_mutate = [\"src/core/*\"]\n";
+    assert_eq!(
+        only_mutate(Some(pyproject), None, &files(&["src/a.py"])).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn configuration_in_setup_cfg_is_left_alone() {
+    // pyproject.toml に [tool.mutmut] を足すと、setup.cfg の [mutmut] が読まれなくなるため
+    let cfg = "[metadata]\nname = demo\n\n[mutmut]\npaths_to_mutate = src/\n";
+    assert_eq!(
+        only_mutate(
+            Some("[project]\nname = \"demo\"\n"),
+            Some(cfg),
+            &files(&["src/a.py"])
+        )
+        .unwrap(),
+        None
+    );
+    assert!(
+        only_mutate(
+            None,
+            Some("[metadata]\nname = demo\n"),
+            &files(&["src/a.py"])
+        )
+        .unwrap()
+        .is_some()
+    );
+}
+
+#[test]
+fn malformed_pyproject_is_an_error() {
+    assert!(only_mutate(Some("[tool.mutmut"), None, &files(&["src/a.py"])).is_err());
 }

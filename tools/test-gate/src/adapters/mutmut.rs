@@ -5,13 +5,18 @@
 //! どれも試さない。その後の `mutmut results --all true` を一覧として使う。各ミュータントの行は `mutmut show` の差分から求める。`show` は 1 回ごとに時間がかかるので、
 //! mutmut が書く `.spans`(関数の行の範囲)で、変更した行を含む関数のミュータントに先に絞る。差分の行番号は関数の
 //! 先頭からの番号なので、差分の元の行の並びをファイルの中で探して、ファイルの行番号に直す。
+//!
+//! mutmut は、作業ツリーとは別の、`.git/test-gate/mutmut` に置く HEAD の worktree で動かす。利用者の作業ツリーに
+//! `mutants/` を残さないため、そして変更したファイルだけを変異させる設定(`only_mutate`)を、リポジトリの
+//! ファイルを変えずに足すため。worktree は消さずに次の実行でも使い、mutmut の作業の結果を再利用する。
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::diff::ChangedLines;
-use crate::git::{output, run};
+use crate::git::{git, output, run};
 use crate::mutants::{Adapter, Mutant};
 
 /// `mutmut results` の出力を、名前と状態の組にする。
@@ -137,6 +142,52 @@ pub fn untouched_functions(
     Ok(untouched)
 }
 
+/// 変更したファイル `files` だけを変異させる設定を足した `pyproject.toml` の中身。足さないときは `None`。
+///
+/// プロジェクトが `only_mutate` を決めていればそれに従う。設定が `setup.cfg` の `[mutmut]` だけにあるときも足さない。
+/// `pyproject.toml` に `[tool.mutmut]` を作ると、mutmut は `setup.cfg` を読まなくなるため。
+pub fn only_mutate(
+    pyproject: Option<&str>,
+    setup_cfg: Option<&str>,
+    files: &[String],
+) -> Result<Option<String>, String> {
+    let mut table: toml::Table = match pyproject {
+        Some(text) => text
+            .parse()
+            .map_err(|e| format!("pyproject.toml を読めない ({e})"))?,
+        None => toml::Table::new(),
+    };
+    let has_mutmut = table.get("tool").and_then(|t| t.get("mutmut")).is_some();
+    let in_setup_cfg = setup_cfg.is_some_and(|c| c.lines().any(|l| l.trim() == "[mutmut]"));
+    if !has_mutmut && in_setup_cfg {
+        return Ok(None);
+    }
+    let tool = table
+        .entry("tool")
+        .or_insert_with(|| toml::Table::new().into())
+        .as_table_mut()
+        .ok_or("pyproject.toml の tool が表でない")?;
+    let mutmut = tool
+        .entry("mutmut")
+        .or_insert_with(|| toml::Table::new().into())
+        .as_table_mut()
+        .ok_or("pyproject.toml の tool.mutmut が表でない")?;
+    if mutmut.contains_key("only_mutate") {
+        return Ok(None);
+    }
+    mutmut.insert(
+        "only_mutate".to_string(),
+        files
+            .iter()
+            .map(|f| toml::Value::from(f.as_str()))
+            .collect::<Vec<_>>()
+            .into(),
+    );
+    toml::to_string(&table)
+        .map(Some)
+        .map_err(|e| format!("pyproject.toml を書けない ({e})"))
+}
+
 fn describe(show: &str) -> String {
     let removed = show
         .lines()
@@ -156,17 +207,73 @@ const LIST_ONLY: &str = "test-gate-list-only-matches-nothing";
 
 pub struct Mutmut {
     project: PathBuf,
+    /// worktree の中のプロジェクトのディレクトリ。`list` で用意する
+    work: OnceCell<PathBuf>,
 }
 
 impl Mutmut {
     pub fn new(project: &Path) -> Mutmut {
         Mutmut {
             project: project.to_path_buf(),
+            work: OnceCell::new(),
         }
     }
 
+    /// mutmut を動かすディレクトリ。
+    fn dir(&self) -> &Path {
+        self.work.get().unwrap_or(&self.project)
+    }
+
     fn mutmut(&self, args: &[&str]) -> Result<String, String> {
-        run(Command::new("mutmut").args(args).current_dir(&self.project))
+        run(Command::new("mutmut").args(args).current_dir(self.dir()))
+    }
+
+    /// HEAD の worktree を用意し、変更したファイル `files` だけを変異させる設定を足す。
+    fn prepare(&self, files: &[String]) -> Result<(), String> {
+        let trimmed = |args: &[&str]| git(&self.project, args).map(|s| s.trim().to_string());
+        let common = trimmed(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        let prefix = trimmed(&["rev-parse", "--show-prefix"])?;
+        let head = trimmed(&["rev-parse", "HEAD"])?;
+        let tree = PathBuf::from(common).join("test-gate").join("mutmut");
+        let tree_str = tree.to_string_lossy().into_owned();
+        // 利用者のフックを動かさない。前回に足した設定は、checkout --force で元に戻る
+        let quiet = ["-c", "core.hooksPath=/dev/null"];
+        let reused = tree.join(".git").exists()
+            && git(
+                &tree,
+                &[
+                    &quiet[..],
+                    &["checkout", "-q", "--force", "--detach", &head],
+                ]
+                .concat(),
+            )
+            .is_ok();
+        if !reused {
+            let _ = std::fs::remove_dir_all(&tree);
+            git(&self.project, &["worktree", "prune"])?;
+            std::fs::create_dir_all(tree.parent().unwrap_or(&tree))
+                .map_err(|e| format!("{} を作れない ({e})", tree.display()))?;
+            git(
+                &self.project,
+                &[
+                    &quiet[..],
+                    &["worktree", "add", "-q", "--detach", &tree_str, &head],
+                ]
+                .concat(),
+            )?;
+        }
+        let work = tree.join(prefix);
+        let read = |name: &str| std::fs::read_to_string(work.join(name)).ok();
+        if let Some(text) = only_mutate(
+            read("pyproject.toml").as_deref(),
+            read("setup.cfg").as_deref(),
+            files,
+        )? {
+            std::fs::write(work.join("pyproject.toml"), text)
+                .map_err(|e| format!("{} に書けない ({e})", work.display()))?;
+        }
+        let _ = self.work.set(work);
+        Ok(())
     }
 
     /// `file` で、変更した行 `lines` を含まない関数。mutmut の作業用のファイルがなければ空。
@@ -175,7 +282,7 @@ impl Mutmut {
         file: &str,
         lines: &BTreeSet<u32>,
     ) -> Result<BTreeSet<String>, String> {
-        let work = self.project.join("mutants").join(file);
+        let work = self.dir().join("mutants").join(file);
         let index = work.with_file_name(format!(
             "{}.spans",
             work.file_name()
@@ -185,7 +292,7 @@ impl Mutmut {
         let (Ok(spans), Ok(mutated), Ok(source)) = (
             std::fs::read_to_string(&index),
             std::fs::read_to_string(&work),
-            std::fs::read_to_string(self.project.join(file)),
+            std::fs::read_to_string(self.dir().join(file)),
         ) else {
             return Ok(BTreeSet::new());
         };
@@ -200,10 +307,11 @@ impl Mutmut {
 
 impl Adapter for Mutmut {
     fn list(&self, changed: &ChangedLines) -> Result<Vec<Mutant>, String> {
+        self.prepare(&changed.keys().cloned().collect::<Vec<_>>())?;
         let out = output(
             Command::new("mutmut")
                 .args(["run", LIST_ONLY])
-                .current_dir(&self.project),
+                .current_dir(self.dir()),
         )?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() && !stderr.contains("nothing matches") {
@@ -235,9 +343,7 @@ impl Adapter for Mutmut {
                 continue;
             }
             let show = self.mutmut(&["show", &name])?;
-            let located = locate(&show, |f| {
-                std::fs::read_to_string(self.project.join(f)).ok()
-            });
+            let located = locate(&show, |f| std::fs::read_to_string(self.dir().join(f)).ok());
             let Some((file, start_line, end_line)) = located else {
                 return Err(format!(
                     "mutmut のミュータント {name} の位置をファイルの中で見つけられない\n{show}"
