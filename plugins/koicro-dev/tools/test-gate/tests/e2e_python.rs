@@ -227,3 +227,137 @@ fn mutmut_runs_outside_the_working_tree_on_changed_files_only() {
     // mutmut はすべてのファイルを複製し、変異させたファイルにだけ .spans を書く
     assert!(!work.join("other.py.spans").exists());
 }
+
+/// red-on-base で、変更したテストのファイルだけを実行する設定。テストのコマンドを `test_command`、
+/// ファイルを指定するコマンドを `test_files_command` に置き、後者はツリーの名前と渡されたファイルを
+/// `$FILES_LOG` に記録する。
+fn narrowed_config(test_command: &str, test_files_command: &str) -> String {
+    CONFIG.replace(
+        "test_command = \"pytest -q --junitxml=\\\"$TEST_GATE_JUNIT\\\"\"\n",
+        &format!(
+            "test_command = \"{test_command}\"\ntest_files_command = \"echo $(basename \\\"$(dirname \\\"$PWD\\\")\\\") $TEST_GATE_TEST_FILES >> \\\"$FILES_LOG\\\"; {test_files_command}\"\n"
+        ),
+    )
+}
+
+const PYTEST: &str = "pytest -q --junitxml=\\\"$TEST_GATE_JUNIT\\\"";
+
+fn narrowed_repo(test_command: &str, test_files_command: &str) -> Repo {
+    let repo = repo();
+    repo.commit(&[(
+        "demo/test-gate.toml",
+        &narrowed_config(test_command, test_files_command),
+    )]);
+    repo.git(&["branch", "-f", "base"]);
+    repo
+}
+
+/// red-on-base を実行し、`test_files_command` が記録した行(ツリーの名前とファイル)を返す。
+fn red_on_base_logged(repo: &Repo) -> (std::process::Output, Vec<String>) {
+    let log = repo.path().join(".files.log");
+    let out = repo.run_with_env(
+        &["red-on-base", "--project", "demo", "--base", "base"],
+        &[("FILES_LOG", log.to_str().unwrap())],
+    );
+    let lines = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    (out, lines)
+}
+
+/// 変更したテストのファイルだけを実行する。base にないファイルは、base では実行しない。
+#[test]
+fn red_on_base_runs_only_changed_test_files() {
+    // テストをすべて実行するコマンドは結果を出さないので、使えば検査を実行できない
+    let repo = narrowed_repo("exit 0", &format!("{PYTEST} $TEST_GATE_TEST_FILES"));
+    repo.commit(&[
+        ("demo/src/demo/__init__.py", &format!("{BASE_LIB}{DOUBLE}")),
+        (
+            "demo/tests/test_double.py",
+            "from demo import double\n\n\ndef test_doubles():\n    assert double(3) == 6\n",
+        ),
+    ]);
+    let (out, lines) = red_on_base_logged(&repo);
+    assert_exit(&out, 0);
+    assert_eq!(lines.len(), 2, "{lines:?}\n{}", common::report(&out));
+    assert!(
+        lines.iter().all(|l| l.ends_with(" tests/test_double.py")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"mixed tests/test_double.py".to_string()),
+        "{lines:?}"
+    );
+    assert!(!lines.iter().any(|l| l.starts_with("base ")), "{lines:?}");
+}
+
+#[test]
+fn red_on_base_with_changed_test_files_finds_new_tests_passing_on_base() {
+    let repo = narrowed_repo("exit 0", &format!("{PYTEST} $TEST_GATE_TEST_FILES"));
+    repo.commit(&[
+        ("demo/src/demo/__init__.py", &format!("{BASE_LIB}{DOUBLE}")),
+        (
+            "demo/tests/test_label.py",
+            &format!("{EXISTING_TEST}\n\ndef test_other():\n    assert label(0) == \"other\"\n"),
+        ),
+    ]);
+    let (out, lines) = red_on_base_logged(&repo);
+    assert_exit(&out, 1);
+    assert!(
+        stdout(&out).contains("test_other が base の実装でも成功した"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(
+        lines.contains(&"base tests/test_label.py".to_string()),
+        "{lines:?}"
+    );
+}
+
+/// 変更したテストのファイルに新しいテストがなくても、ほかのファイルのテストが変更で新しくなることがある
+/// (共有の fixture を変えた場合など)。そのときは、テストをすべて実行して判定する。
+#[test]
+fn red_on_base_runs_all_tests_when_changed_test_files_have_no_new_tests() {
+    let repo = narrowed_repo(PYTEST, &format!("{PYTEST} $TEST_GATE_TEST_FILES"));
+    let fixture = |params: &str| {
+        format!(
+            "import pytest\n\n\n@pytest.fixture(params=[{params}])\ndef n(request):\n    return request.param\n"
+        )
+    };
+    let test = format!(
+        "{EXISTING_TEST}\n\ndef test_positive_n(n):\n    assert label(n) == \"positive\"\n"
+    );
+    repo.commit(&[
+        ("demo/tests/conftest.py", &fixture("1")),
+        ("demo/tests/test_label.py", &test),
+    ]);
+    repo.git(&["branch", "-f", "base"]);
+    // 負の数も positive にし、fixture に -1 を足す。新しいテスト test_positive_n[-1] は test_label.py にある
+    repo.commit(&[
+        (
+            "demo/src/demo/__init__.py",
+            &BASE_LIB.replace("n > 0", "n != 0"),
+        ),
+        ("demo/tests/conftest.py", &fixture("1, -1")),
+    ]);
+    let (out, lines) = red_on_base_logged(&repo);
+    assert_exit(&out, 0);
+    assert!(!lines.is_empty(), "{}", common::report(&out));
+}
+
+#[test]
+fn red_on_base_runs_all_tests_when_changed_test_files_give_no_results() {
+    let repo = narrowed_repo(PYTEST, "exit 0");
+    repo.commit(&[
+        ("demo/src/demo/__init__.py", &format!("{BASE_LIB}{DOUBLE}")),
+        (
+            "demo/tests/test_double.py",
+            "from demo import double\n\n\ndef test_doubles():\n    assert double(3) == 6\n",
+        ),
+    ]);
+    let (out, lines) = red_on_base_logged(&repo);
+    assert_exit(&out, 0);
+    assert!(!lines.is_empty(), "{}", common::report(&out));
+}

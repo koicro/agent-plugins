@@ -6,7 +6,8 @@
 //! 設定の `project` をプロジェクトとする。
 //! 終了コードは、0 が違反なし、1 が違反あり、2 が検査を実行できなかったこと。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -344,7 +345,7 @@ fn diff_coverage(p: &Project) -> Result<Vec<String>, String> {
     let out = shell(
         &p.dir,
         &p.config.coverage_command,
-        &[("TEST_GATE_LCOV", &path)],
+        &[("TEST_GATE_LCOV", path.as_os_str())],
     )?;
     if !out.status.success() {
         return Err(format!(
@@ -412,20 +413,38 @@ fn red_on_base(p: &Project) -> Result<Vec<String>, String> {
     restore(p, base_tree.path(), implementation.iter().chain(&tests))?;
     let mixed_tree = Worktree::add(&p.dir, tmp.path().join("mixed"), "HEAD")?;
     restore(p, mixed_tree.path(), &implementation)?;
-    let head = test_results(p, &p.dir, &tmp.path().join("head.xml"))?
-        .ok_or("head でテストの結果が得られない")?;
-    let base = test_results(
-        p,
-        &base_tree.path().join(&p.prefix),
-        &tmp.path().join("base.xml"),
-    )?
-    .ok_or("base でテストの結果が得られない")?;
-    let mixed = test_results(
-        p,
-        &mixed_tree.path().join(&p.prefix),
-        &tmp.path().join("mixed.xml"),
-    )?;
-    let new = red::new_tests(&head, &base);
+    let trees = Trees {
+        head: p.dir.clone(),
+        base: base_tree.path().join(&p.prefix),
+        mixed: mixed_tree.path().join(&p.prefix),
+        junit: tmp.path().to_path_buf(),
+    };
+    let narrowed = match &p.config.test_files_command {
+        Some(command) if tests.iter().any(|f| p.dir.join(f).is_file()) => {
+            eprintln!("変更したテストのファイルにあるテストだけを実行する");
+            red_results(
+                p,
+                &trees,
+                &Selection::Files {
+                    command,
+                    files: &tests,
+                },
+            )?
+        }
+        _ => None,
+    };
+    // 新しいテストが見つからなければ、変更したファイルの外にあるかもしれないので、すべて実行して判定する
+    let RedResults { new, mixed } = match narrowed {
+        Some(found) if !found.new.is_empty() => found,
+        narrowed => {
+            if narrowed.is_some() {
+                eprintln!(
+                    "変更したテストのファイルに新しいテストがないため、テストをすべて実行する"
+                );
+            }
+            red_results(p, &trees, &Selection::All)?.ok_or("テストの結果が得られない")?
+        }
+    };
     for name in &new {
         let state = match mixed.as_ref().and_then(|m| m.get(name)) {
             Some(o) => format!("{o:?}"),
@@ -434,6 +453,62 @@ fn red_on_base(p: &Project) -> Result<Vec<String>, String> {
         eprintln!("新しいテスト {name} の base の実装での結果 {state}");
     }
     Ok(red::violations(true, &new, mixed.as_ref()))
+}
+
+type Results = BTreeMap<String, junit::Outcome>;
+
+/// head と base のテストを比べた新しいテストと、組み合わせたツリーでの結果。
+struct RedResults {
+    new: BTreeSet<String>,
+    /// 結果がない(ビルドの失敗など)、または新しいテストがなく実行しなかったときは `None`
+    mixed: Option<Results>,
+}
+
+/// red-on-base でテストを実行するディレクトリ(プロジェクトのディレクトリ)と、JUnit XML を書き出す場所。
+struct Trees {
+    head: PathBuf,
+    base: PathBuf,
+    mixed: PathBuf,
+    junit: PathBuf,
+}
+
+/// どのテストを実行するか。
+enum Selection<'a> {
+    All,
+    /// `files`(プロジェクトからの相対パス)のうち、ツリーにあるファイルのテストだけを `command` で実行する
+    Files {
+        command: &'a str,
+        files: &'a [String],
+    },
+}
+
+/// テストを実行して、新しいテストと組み合わせたツリーでの結果を得る。新しいテストがなければ、
+/// 組み合わせたツリーではテストを実行しない。
+/// テストをすべて実行して head か base の結果が得られなければエラー。ファイルを絞ったときは `None`。
+fn red_results(
+    p: &Project,
+    trees: &Trees,
+    selection: &Selection,
+) -> Result<Option<RedResults>, String> {
+    let missing = |tree: &str| match selection {
+        Selection::All => Err(format!("{tree} でテストの結果が得られない")),
+        Selection::Files { .. } => {
+            eprintln!("変更したテストのファイルを実行して、{tree} でテストの結果が得られなかった");
+            Ok(None)
+        }
+    };
+    let Some(head) = test_results(p, &trees.head, &trees.junit.join("head.xml"), selection)? else {
+        return missing("head");
+    };
+    let Some(base) = test_results(p, &trees.base, &trees.junit.join("base.xml"), selection)? else {
+        return missing("base");
+    };
+    let new = red::new_tests(&head, &base);
+    if new.is_empty() {
+        return Ok(Some(RedResults { new, mixed: None }));
+    }
+    let mixed = test_results(p, &trees.mixed, &trees.junit.join("mixed.xml"), selection)?;
+    Ok(Some(RedResults { new, mixed }))
 }
 
 /// 作業ツリー `tree` の `files`(プロジェクトからの相対パス)を、base の内容に戻す。base にないファイルは消す。
@@ -459,16 +534,42 @@ fn restore<'a>(
 }
 
 /// テストのコマンドを実行し、JUnit XML を読む。書き出されなければ `None`。
+/// ファイルを絞ったときに、ツリーにそのファイルが 1 つもなければ、実行せずにテストがないとする。
 fn test_results(
     p: &Project,
     dir: &Path,
     junit_path: &Path,
-) -> Result<Option<BTreeMap<String, junit::Outcome>>, String> {
-    shell(
-        dir,
-        &p.config.test_command,
-        &[("TEST_GATE_JUNIT", junit_path)],
-    )?;
+    selection: &Selection,
+) -> Result<Option<Results>, String> {
+    // 前の実行の結果を、この実行の結果と取り違えないようにする
+    let _ = std::fs::remove_file(junit_path);
+    match selection {
+        Selection::All => {
+            shell(
+                dir,
+                &p.config.test_command,
+                &[("TEST_GATE_JUNIT", junit_path.as_os_str())],
+            )?;
+        }
+        Selection::Files { command, files } => {
+            let present: Vec<&str> = files
+                .iter()
+                .filter(|f| dir.join(f).is_file())
+                .map(String::as_str)
+                .collect();
+            if present.is_empty() {
+                return Ok(Some(Results::new()));
+            }
+            shell(
+                dir,
+                command,
+                &[
+                    ("TEST_GATE_JUNIT", junit_path.as_os_str()),
+                    ("TEST_GATE_TEST_FILES", OsStr::new(&present.join("\n"))),
+                ],
+            )?;
+        }
+    }
     match std::fs::read_to_string(junit_path) {
         Ok(xml) => junit::parse(&xml).map(Some),
         Err(_) => Ok(None),

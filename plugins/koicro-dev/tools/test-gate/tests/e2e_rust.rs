@@ -148,3 +148,31 @@ fn test_configuration_added_with_the_change_is_used_on_base() {
     ]);
     assert_exit(&repo.check("red-on-base", "demo"), 0);
 }
+
+/// README の例の `test_files_command` で、変更した統合テストだけを実行する。
+#[test]
+fn red_on_base_runs_only_changed_integration_tests() {
+    let repo = repo();
+    // テストをすべて実行するコマンドは結果を出さないので、使えば検査を実行できない
+    let config = CONFIG.replace(
+        "test_command = \"rm -f target/nextest/ci/junit.xml; cargo nextest run --profile ci --no-fail-fast; cp target/nextest/ci/junit.xml \\\"$TEST_GATE_JUNIT\\\"\"\n",
+        "test_command = \"exit 0\"\ntest_files_command = \"rm -f target/nextest/ci/junit.xml; set --; for f in $TEST_GATE_TEST_FILES; do case $f in tests/*/*) ;; tests/*.rs) f=${f#tests/}; set -- \\\"$@\\\" --test \\\"${f%.rs}\\\" ;; esac; done; [ $# -gt 0 ] && cargo nextest run --profile ci --no-fail-fast \\\"$@\\\"; cp target/nextest/ci/junit.xml \\\"$TEST_GATE_JUNIT\\\"\"\n",
+    );
+    assert_ne!(config, CONFIG);
+    repo.commit(&[("demo/test-gate.toml", &config)]);
+    repo.git(&["branch", "-f", "base"]);
+    repo.commit(&[
+        ("demo/src/lib.rs", &format!("{BASE_LIB}{DOUBLE}")),
+        (
+            "demo/tests/double.rs",
+            "#[test]\nfn doubles() {\n    assert_eq!(demo::double(3), 6);\n}\n",
+        ),
+    ]);
+    let out = repo.check("red-on-base", "demo");
+    assert_exit(&out, 0);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("新しいテスト demo::double::doubles"),
+        "{}",
+        common::report(&out)
+    );
+}
