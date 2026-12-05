@@ -2,6 +2,7 @@
 implementation = ["src/**"]
 tests = ["tests/**"]
 test_command = "rm -f target/nextest/ci/junit.xml; cargo nextest run --locked --profile ci --no-fail-fast; cp target/nextest/ci/junit.xml \"$TEST_GATE_JUNIT\""
+test_files_command = "rm -f target/nextest/ci/junit.xml; set --; for f in $TEST_GATE_TEST_FILES; do case $f in tests/*/*) ;; tests/*.rs) f=${f#tests/}; set -- \"$@\" --test \"${f%.rs}\" ;; esac; done; [ $# -gt 0 ] && cargo nextest run --locked --profile ci --no-fail-fast \"$@\"; cp target/nextest/ci/junit.xml \"$TEST_GATE_JUNIT\""
 coverage_command = "cargo llvm-cov --locked --lcov --output-path \"$TEST_GATE_LCOV\""
 
 [mutants]
