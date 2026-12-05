@@ -58,16 +58,17 @@ Claude Code 用のプラグインのマーケットプレイスです。
 - スキルの組み合わせ方は、この README の「組み合わせ方」に書く
 - 読む時点で指す先が変わる表現(「最新」「昨日」「さきほどの」など)の決まりは、`stable-references` と `runbook-quality` の両方にある。`runbook-quality` を単体でも使えるようにするための意図した重複である。直すときは `stable-references` を基準にし、`runbook-quality` もそれに合わせる
 
-## テストファーストの検査
+## テストの検査(test-gate)
 
-`tools/pii-guard` の実装(`src/`)を変える PR は、CI(`.github/workflows/test-first.yml`)で次を確かめます。
+`tools/test-gate` は、PR で変更した実装がテストで確かめられていることを CI で検査します。検査は 3 つあり、言語によらず同じ仕組みで動きます。
 
 - `diff-coverage` 変更した実装の行が、すべてテストで実行されている
-- `red-on-base` 新しく足したテストが、base の実装に対して失敗する(ビルドの失敗を含む)。実装を変えたのに新しいテストがない PR も落ちる
+- `red-on-base` 新しく足したテストが、base の実装に対して失敗する。実装を変えたのに新しいテストがない PR も落ちる
+- `mutants` 変更した行に作ったミュータント(わざと入れたバグ)を、テストが検出する。試す数には上限がある
 
-新しいテストは `tests/` に置きます。`src/` の中のテストは base の実装と切り離せないため、この検査では扱えません。既存のテストを書き換えただけの変更は、`red-on-base` の対象になりません。仕様の変更を表すテストは、新しいテストとして足します。
+テストを実装より先に書いたかという作業の順序は、コミットなどの成果物からは確かめられないため、検査していません。
 
-リファクタリングなど、振る舞いを変えない PR には、ラベル `no-behavior-change` を付けます。`red-on-base` だけを省き、`diff-coverage` は省きません。
+再利用可能なワークフロー(`.github/workflows/test-gate.yml`)として、ほかのリポジトリからも呼べます。このリポジトリでは `tools/pii-guard` にかけています(`.github/workflows/test-gate-checks.yml`)。呼び出し方、設定、対応する言語は `tools/test-gate/README.md` にあります。
 
 ## ライセンス
 

@@ -1,0 +1,101 @@
+name: test-gate
+# PR で変更した実装が、テストで確かめられていることを検査する、再利用可能なワークフロー。
+# 呼び出し方と設定は tools/test-gate/README.md を参照。pull_request のイベントからだけ呼べる。
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: test-gate.toml を置いたプロジェクトのディレクトリ(リポジトリのルートからの相対パス)
+        required: true
+        type: string
+      setup:
+        description: 3 つの検査に共通の準備のシェルのコマンド(言語のツールチェーンや依存の導入など)
+        required: false
+        type: string
+        default: ""
+      setup-coverage:
+        description: diff-coverage だけに要る準備(カバレッジの道具の導入など)
+        required: false
+        type: string
+        default: ""
+      setup-tests:
+        description: red-on-base だけに要る準備(JUnit XML を出す道具の導入など)
+        required: false
+        type: string
+        default: ""
+      setup-mutants:
+        description: mutants だけに要る準備(ミューテーションテストの道具の導入など)
+        required: false
+        type: string
+        default: ""
+      object-format:
+        description: 呼び出し元のリポジトリのオブジェクトの形式(sha1 または sha256)
+        required: false
+        type: string
+        default: sha1
+permissions:
+  contents: read
+env:
+  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  PROJECT: ${{ inputs.project }}
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [diff-coverage, red-on-base, mutants]
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout は SHA-256 のリポジトリを扱えないため、git を直接使う。
+      # base との差分を取るため、base と head の履歴をすべて取得する
+      - name: checkout
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OBJECT_FORMAT: ${{ inputs.object-format }}
+        run: |
+          git init --object-format="$OBJECT_FORMAT" -q .
+          git remote add origin "https://github.com/${REPO}.git"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch origin "$HEAD_SHA" "$BASE_SHA"
+          git checkout -q "$HEAD_SHA"
+      # このワークフローと同じ版の test-gate をビルドする。呼び出し元がこのリポジトリなら、取得済みのツリーを使う
+      - name: build test-gate
+        env:
+          TOOL_REPO: ${{ job.workflow_repository }}
+          TOOL_SHA: ${{ job.workflow_sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$TOOL_REPO" = "$REPO" ]; then
+            src="$GITHUB_WORKSPACE"
+          else
+            src="$RUNNER_TEMP/test-gate-src"
+            git init --object-format=sha256 -q "$src"
+            git -C "$src" fetch --depth=1 "https://github.com/${TOOL_REPO}.git" "$TOOL_SHA"
+            git -C "$src" checkout -q FETCH_HEAD
+          fi
+          cargo build --release --locked --manifest-path "$src/tools/test-gate/Cargo.toml" \
+            --target-dir "$RUNNER_TEMP/test-gate-target"
+          echo "TEST_GATE=$RUNNER_TEMP/test-gate-target/release/test-gate" >> "$GITHUB_ENV"
+      - name: setup
+        if: inputs.setup != ''
+        run: ${{ inputs.setup }}
+      - name: setup for diff-coverage
+        if: matrix.check == 'diff-coverage' && inputs.setup-coverage != ''
+        run: ${{ inputs.setup-coverage }}
+      - name: setup for red-on-base
+        if: matrix.check == 'red-on-base' && inputs.setup-tests != ''
+        run: ${{ inputs.setup-tests }}
+      - name: setup for mutants
+        if: matrix.check == 'mutants' && inputs.setup-mutants != ''
+        run: ${{ inputs.setup-mutants }}
+      # 振る舞いを変えない PR は、ラベル no-behavior-change で red-on-base だけを省ける
+      - name: ${{ matrix.check }}
+        if: >-
+          matrix.check != 'red-on-base'
+          || !contains(github.event.pull_request.labels.*.name, 'no-behavior-change')
+        env:
+          CHECK: ${{ matrix.check }}
+        run: '"$TEST_GATE" "$CHECK" --project "$PROJECT" --base "$BASE_SHA"'

@@ -1,0 +1,24 @@
+name: test-gate-checks
+# このリポジトリのプロジェクトに test-gate をかける
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths:
+      - "plugins/koicro-dev/tools/pii-guard/**"
+      - "tools/test-gate/**"
+      - ".github/workflows/test-gate.yml"
+      - ".github/workflows/test-gate-checks.yml"
+permissions:
+  contents: read
+jobs:
+  pii-guard:
+    uses: ./.github/workflows/test-gate.yml
+    with:
+      project: plugins/koicro-dev/tools/pii-guard
+      object-format: sha256
+      setup-coverage: |
+        rustup component add llvm-tools-preview
+        cargo install cargo-llvm-cov --locked --version 0.9.3
+      setup-tests: cargo install cargo-nextest --locked --version 0.9.152
+      setup-mutants: cargo install cargo-mutants --locked --version 27.1.0
+
