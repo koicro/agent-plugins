@@ -1,0 +1,112 @@
+name: test-gate-release
+# test-gate のビルド済みの実行ファイルを、GitHub のリリースとして配布する。
+# PR ではビルドと起動の確認だけをする。手で起動(workflow_dispatch)すると、Cargo.toml の版で
+# リリース test-gate-v<版> を作る。下書きのリリースに各環境の実行ファイルを添付してから公開する
+on:
+  pull_request:
+    paths: ["tools/test-gate/**", ".github/workflows/test-gate-release.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+jobs:
+  prepare:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      # このリポジトリは SHA-256 のオブジェクト形式で、actions/checkout は扱えないため、git を直接使う
+      - name: checkout (SHA-256)
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git init --object-format=sha256 -q .
+          git remote add origin "https://github.com/${REPO}.git"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --depth=1 origin "$SHA"
+          git checkout -q FETCH_HEAD
+      - name: tag
+        id: tag
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' tools/test-gate/Cargo.toml | head -n 1)
+          echo "tag=test-gate-v${version}" >> "$GITHUB_OUTPUT"
+      # 同じ版のリリースがあれば失敗する。版を上げずに作り直さないため
+      - name: draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$SHA" \
+            --title "$TAG" --notes "導入の手順は tools/test-gate/README.md を参照。"
+  build:
+    needs: prepare
+    # PR では prepare が省かれるため、省かれたときも動かす
+    if: ${{ !failure() && !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          # 静的にリンクし、Linux の glibc の版によらず動かす
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: checkout (SHA-256)
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git init --object-format=sha256 -q .
+          git remote add origin "https://github.com/${REPO}.git"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --depth=1 origin "$SHA"
+          git checkout -q FETCH_HEAD
+      - name: build
+        run: |
+          rustup target add "$TARGET"
+          cargo build --release --locked --target "$TARGET" --manifest-path tools/test-gate/Cargo.toml
+      # 引数なしで起動すると、使い方を出して終了コード 2 で終わる
+      - name: smoke test
+        run: |
+          set +e
+          "tools/test-gate/target/$TARGET/release/test-gate" 2> usage.txt
+          code=$?
+          set -e
+          cat usage.txt
+          test "$code" = 2
+          grep -q '使い方' usage.txt
+      - name: package
+        run: |
+          name="test-gate-${TARGET}.tar.gz"
+          tar -czf "$name" -C "tools/test-gate/target/$TARGET/release" test-gate
+          shasum -a 256 "$name" > "$name.sha256"
+          cat "$name.sha256"
+      - name: upload
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "test-gate-${TARGET}.tar.gz" "test-gate-${TARGET}.tar.gz.sha256"
+  publish:
+    needs: [prepare, build]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

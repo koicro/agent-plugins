@@ -80,7 +80,25 @@ jobs:
 
 ### 手元で使う
 
-リポジトリに何も置かずに、手元のコマンドとして使える。macOS と Linux で、Rust のツールチェーン(cargo)が要る。
+リポジトリに何も置かずに、手元のコマンドとして使える。
+
+ビルド済みの実行ファイルを、GitHub のリリース(`test-gate-v<版>`)で配布している。対応するのは、macOS の Apple Silicon(`aarch64-apple-darwin`)と、Linux の x86_64(`x86_64-unknown-linux-musl`、静的にリンクしたもの)。macOS では次のように取得し、チェックサムを確かめてから PATH の通った場所に置く。版は、リリースの一覧で確かめる。
+
+```bash
+gh release download test-gate-v0.1.0 --repo koicro/agent-plugins --pattern 'test-gate-aarch64-apple-darwin.tar.gz*'
+```
+
+```bash
+shasum -a 256 -c test-gate-aarch64-apple-darwin.tar.gz.sha256
+```
+
+```bash
+mkdir -p ~/.local/bin && tar -xzf test-gate-aarch64-apple-darwin.tar.gz -C ~/.local/bin
+```
+
+実行ファイルは Apple の署名と公証を受けていない。ブラウザで取得すると隔離の属性が付き、macOS が実行を止めるので、`gh` か `curl` で取得する。
+
+ほかの環境では、Rust のツールチェーン(cargo)でソースからビルドする。
 
 ```bash
 git clone https://github.com/koicro/agent-plugins.git
@@ -184,3 +202,5 @@ cargo test
 ```
 
 テストは、一時的な git リポジトリに小さな Rust と Python のプロジェクトを作って、3 つの検査を動かす。cargo-nextest、cargo-llvm-cov、cargo-mutants と、pytest、coverage、mutmut が PATH にある必要がある。
+
+リリースを出すときは、`Cargo.toml` の版を上げて main にマージしてから、ワークフロー `test-gate-release` を手で起動する。同じ版のリリースがあると失敗する。
