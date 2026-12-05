@@ -4,7 +4,7 @@
 #   test-gate.sh ensure   test-gate をビルドしておく(SessionStart 用)
 #
 # バイナリはリポジトリに含めず、同梱のソースから cargo でビルドして ${CLAUDE_PLUGIN_DATA} に置く。
-# ソースの内容が変わると、別のバイナリとして作り直す。
+# ソースの内容が変わると、別のバイナリとして作り直し、同じ OS と CPU 向けの古いバイナリを消す。
 # 検査を実行できないとき(ビルドできない、など)は、push を止めずに警告する。止めるのは違反があるときだけ。
 
 mode=$1
@@ -49,7 +49,14 @@ build() {
   fi
   mv "$tmp/release/test-gate" "$bin.$$" && mv "$bin.$$" "$bin"
   rm -rf "$tmp"
-  [ -x "$bin" ]
+  [ -x "$bin" ] || return 1
+  # ソースが変わる前の、同じ OS と CPU 向けの古い実行ファイルを消す
+  for old in "$data"/test-gate-*-"$(uname -s)-$(uname -m)"; do
+    case "${old#"$data"/}" in
+      test-gate-*[!0-9]*-"$(uname -s)-$(uname -m)") ;;
+      test-gate-?*-"$(uname -s)-$(uname -m)") [ "$old" = "$bin" ] || rm -f "$old" ;;
+    esac
+  done
 }
 
 case "$mode" in
