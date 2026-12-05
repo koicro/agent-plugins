@@ -1,4 +1,4 @@
-# test-gate(tools/test-gate)の設定
+# test-gate(plugins/koicro-dev/tools/test-gate)の設定
 implementation = ["src/**"]
 tests = ["tests/**"]
 test_command = "rm -f target/nextest/ci/junit.xml; cargo nextest run --locked --profile ci --no-fail-fast; cp target/nextest/ci/junit.xml \"$TEST_GATE_JUNIT\""

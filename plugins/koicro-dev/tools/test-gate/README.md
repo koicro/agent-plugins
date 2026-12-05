@@ -80,43 +80,72 @@ jobs:
 
 ### 手元で使う
 
-リポジトリに何も置かずに、手元のコマンドとして使える。
+リポジトリに何も置かずに、手元で使える。test-gate はプラグイン `koicro-dev` に同梱していて、プラグインを入れると、
+Claude Code のセッションの開始時に `cargo` でビルドされる。Rust のツールチェーン(cargo)が要る。
 
-ビルド済みの実行ファイルを、GitHub のリリース(`test-gate-v<版>`)で配布している。対応するのは、macOS の Apple Silicon(`aarch64-apple-darwin`)と、Linux の x86_64(`x86_64-unknown-linux-musl`、静的にリンクしたもの)。macOS では次のように取得し、チェックサムを確かめてから PATH の通った場所に置く。版は、リリースの一覧で確かめる。
+#### Claude Code の push の前に、必ず検査する
 
-```bash
-gh release download test-gate-v0.1.0 --repo koicro/agent-plugins --pattern 'test-gate-aarch64-apple-darwin.tar.gz*'
+プラグインの hook(PreToolUse)は、Claude Code が Bash で `git push` を実行する前に、`test-gate all` を実行する。
+
+| 状況 | 扱い |
+|---|---|
+| 設定がない | 何もせず通す |
+| 違反がある | push を止め、違反を Claude Code に伝える |
+| 検査を実行できない(pytest がない、ビルドできない、など) | push を通し、実行できなかったことを Claude Code と利用者に警告する |
+| hook の制限時間(30 分)を超えた | push を通す |
+
+一部の検査を実行できなくても、ほかの検査で違反が見つかれば止める。`git push` は、コマンドを `;`、`&`、`|`、
+改行で区切り、`git`(大域のオプション `-C` などを含む)の次が `push` のものを探す。git の別名や、内部で push
+する別のコマンドは見つけられない。人が端末から push する場合は検査しない。
+
+#### 設定の置き場所
+
+リポジトリに設定を置かないときは、利用者の設定を、リモート(`origin`)の URL から決まる名前で置く。
+
+```text
+~/.config/test-gate/<ホスト>/<パス>.toml
 ```
 
-```bash
-shasum -a 256 -c test-gate-aarch64-apple-darwin.tar.gz.sha256
+例えば `https://github.com/acme/demo.git` と `git@github.com:acme/demo.git` は、どちらも
+`~/.config/test-gate/github.com/acme/demo.toml` になる。`$XDG_CONFIG_HOME` があれば、`~/.config` の代わりに使う。
+利用者の設定では、`project` でプロジェクトのディレクトリ(リポジトリのルートからの相対パス)を指定する。
+省くとリポジトリのルートになる。
+
+```toml
+project = "services/api"
+implementation = ["src/**/*.py"]
+# 以下、test-gate.toml と同じ
 ```
 
-```bash
-mkdir -p ~/.local/bin && tar -xzf test-gate-aarch64-apple-darwin.tar.gz -C ~/.local/bin
-```
+利用者の設定がなければ、リポジトリのルートの `test-gate.toml` を使う。
 
-実行ファイルは Apple の署名と公証を受けていない。ブラウザで取得すると隔離の属性が付き、macOS が実行を止めるので、`gh` か `curl` で取得する。
+#### コマンドとして実行する
 
-ほかの環境では、Rust のツールチェーン(cargo)でソースからビルドする。
+hook を通さずに実行するときは、ソースからビルドして入れる。
 
 ```bash
 git clone https://github.com/koicro/agent-plugins.git
 ```
 
 ```bash
-cargo install --locked --path agent-plugins/tools/test-gate
+cargo install --locked --path agent-plugins/plugins/koicro-dev/tools/test-gate
 ```
 
-設定はリポジトリの外に置き、`--config` で渡す。`all` は 3 つの検査を順に実行し、違反をまとめて出す。`--base` を省くと `origin/HEAD`(リモートの既定のブランチ)を base にする。検査するのは、base と HEAD の差分で、コミットしていない変更は含まない。
+`all` は 3 つの検査を順に実行し、違反をまとめて出す。`--project` を省くと、上の置き場所から設定を探す。
+`--config` で設定のファイルを直接指定することもできる。`--base` を省くと `origin/HEAD`(リモートの既定の
+ブランチ)を base にする。検査するのは、base と HEAD の差分で、コミットしていない変更は含まない。
 
 ```bash
-test-gate all --project path/to/project --config ~/test-gate/project.toml
+test-gate all
 ```
 
 ひとつの検査だけを実行するときは、`all` の代わりに `diff-coverage`、`red-on-base`、`mutants` を指定する。
+違反は標準出力に、途中の経過は標準エラー出力に出す。
 
-検査のツール(pytest、coverage、mutmut など)は、プロジェクトの環境(venv など)に入れ、その環境を有効にしてから実行する。`diff-coverage` と `red-on-base` はテストのコマンドを作業ツリーで実行するので、`.coverage` などを残すことがある。リポジトリの `.gitignore` を変えずに隠すには、手元だけで効く `.git/info/exclude` に書く。
+検査のツール(pytest、coverage、mutmut など)は、プロジェクトの環境(venv など)に入れる。hook から実行するときも
+見つかるように、設定のコマンドでは venv の中のコマンドを指定するとよい(`.venv/bin/pytest` など)。
+`diff-coverage` と `red-on-base` はテストのコマンドを作業ツリーで実行するので、`.coverage` などを残すことがある。
+リポジトリの `.gitignore` を変えずに隠すには、手元だけで効く `.git/info/exclude` に書く。
 
 ```text
 .coverage
@@ -197,10 +226,8 @@ coverage.py は、一度も読み込まれないファイルを報告しない�
 ## 開発
 
 ```bash
-cd tools/test-gate
+cd plugins/koicro-dev/tools/test-gate
 cargo test
 ```
 
 テストは、一時的な git リポジトリに小さな Rust と Python のプロジェクトを作って、3 つの検査を動かす。cargo-nextest、cargo-llvm-cov、cargo-mutants と、pytest、coverage、mutmut が PATH にある必要がある。
-
-リリースを出すときは、`Cargo.toml` の版を上げて main にマージしてから、ワークフロー `test-gate-release` を手で起動する。同じ版のリリースがあると失敗する。

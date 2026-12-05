@@ -3,7 +3,8 @@
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/pii-guard.sh ensure", "timeout": 600 }
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/pii-guard.sh ensure", "timeout": 600 },
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/test-gate.sh ensure", "timeout": 600 }
         ]
       }
     ],
@@ -11,7 +12,8 @@
       {
         "matcher": "Bash",
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/pii-guard.sh pre", "timeout": 600 }
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/pii-guard.sh pre", "timeout": 600 },
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/test-gate.sh pre", "timeout": 1800 }
         ]
       }
     ],

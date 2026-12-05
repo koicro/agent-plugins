@@ -3,9 +3,9 @@ name: test-gate-tool
 on:
   push:
     branches: [main]
-    paths: ["tools/test-gate/**", ".github/workflows/test-gate-tool.yml"]
+    paths: ["plugins/koicro-dev/tools/test-gate/**", ".github/workflows/test-gate-tool.yml"]
   pull_request:
-    paths: ["tools/test-gate/**", ".github/workflows/test-gate-tool.yml"]
+    paths: ["plugins/koicro-dev/tools/test-gate/**", ".github/workflows/test-gate-tool.yml"]
 permissions:
   contents: read
 jobs:
@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: tools/test-gate
+        working-directory: plugins/koicro-dev/tools/test-gate
     steps:
       # このリポジトリは SHA-256 のオブジェクト形式で、actions/checkout は扱えないため、git を直接使う
       - name: checkout (SHA-256)
