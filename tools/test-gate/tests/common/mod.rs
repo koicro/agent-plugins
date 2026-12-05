@@ -70,8 +70,14 @@ impl Repo {
 
     /// リポジトリのルートで、test-gate を `args` で実行する。
     pub fn run(&self, args: &[&str]) -> Output {
+        self.run_with_env(args, &[])
+    }
+
+    /// 環境変数 `env` を足して、test-gate を `args` で実行する。
+    pub fn run_with_env(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_test-gate"))
             .args(args)
+            .envs(env.iter().copied())
             .current_dir(&self.root)
             .output()
             .unwrap()

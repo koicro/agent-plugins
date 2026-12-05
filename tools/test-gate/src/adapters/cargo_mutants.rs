@@ -6,6 +6,7 @@ use std::process::Command;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::diff::ChangedLines;
 use crate::git::{TempDir, output};
 use crate::mutants::{Adapter, Mutant};
 
@@ -96,9 +97,9 @@ impl CargoMutants {
 }
 
 impl Adapter for CargoMutants {
-    fn list(&self, files: &[String]) -> Result<Vec<Mutant>, String> {
+    fn list(&self, changed: &ChangedLines) -> Result<Vec<Mutant>, String> {
         let mut args = vec!["--list", "--json"];
-        for f in files {
+        for f in changed.keys() {
             args.extend(["--file", f]);
         }
         let out = output(&mut self.cargo_mutants(&args))?;
