@@ -1,36 +1,214 @@
 //! test-gate <diff-coverage|red-on-base|mutants|all> --project <ディレクトリ> [--base <base のコミット>] [--config <設定のファイル>]
 //!
-//! `--base` を省くと origin/HEAD(リモートの既定のブランチ)、`--config` を省くとプロジェクトの test-gate.toml を使う。
+//! `--base` を省くと origin/HEAD(リモートの既定のブランチ)を使う。`--config` を省くと、`--project` があれば
+//! プロジェクトの test-gate.toml を使う。`--project` もなければ、利用者の設定
+//! (`~/.config/test-gate/<origin のホスト>/<パス>.toml`)、リポジトリのルートの test-gate.toml の順に探し、
+//! 設定の `project` をプロジェクトとする。
 //! 終了コードは、0 が違反なし、1 が違反あり、2 が検査を実行できなかったこと。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use test_gate::config::Config;
+use test_gate::config::{Config, user_config_dir, user_config_name};
 use test_gate::diff::{ChangedLines, changed_files, changed_lines};
 use test_gate::git::{TempDir, Worktree, git, shell};
 use test_gate::lcov::Lcov;
 use test_gate::scope::Scope;
 use test_gate::{adapters, coverage, junit, lcov, mutants, red};
 
-const USAGE: &str = "使い方 test-gate <diff-coverage|red-on-base|mutants|all> --project <ディレクトリ> [--base <base のコミット>] [--config <設定のファイル>]";
+const USAGE: &str = "使い方 test-gate <diff-coverage|red-on-base|mutants|all> [--project <ディレクトリ>] [--base <base のコミット>] [--config <設定のファイル>]";
 const CHECKS: [&str; 3] = ["diff-coverage", "red-on-base", "mutants"];
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(violations) if violations.is_empty() => ExitCode::SUCCESS,
-        Ok(violations) => {
-            for v in violations {
-                println!("::error::{v}");
+    if std::env::args().nth(1).as_deref() == Some("hook") {
+        return hook();
+    }
+    let report = run().unwrap_or_else(|e| Report {
+        violations: Vec::new(),
+        errors: vec![e],
+    });
+    for v in &report.violations {
+        println!("::error::{v}");
+    }
+    for e in &report.errors {
+        eprintln!("test-gate: {e}");
+    }
+    ExitCode::from(report.exit_code())
+}
+
+/// Claude Code の PreToolUse の hook。Bash のコマンドの `git push` の前に、すべての検査を実行する。
+///
+/// 標準入力で hook の入力(JSON)を受け取り、判定を JSON で標準出力に書く。終了コードは常に 0。
+/// - push でない、または設定のないリポジトリなら、何も書かない(通常の許可の流れに任せる)
+/// - 違反があれば、push を止める(`permissionDecision: "deny"`)。理由は Claude Code に伝わる
+/// - 検査を実行できなければ、止めずに、警告を Claude Code(`additionalContext`)と利用者(`systemMessage`)に伝える
+fn hook() -> ExitCode {
+    let mut input = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
+    let output = match hook_output(&input) {
+        Ok(o) => o,
+        Err(e) => warning(&[format!("hook の入力を読めない ({e})")]),
+    };
+    if let Some(o) = output {
+        println!("{o}");
+    }
+    ExitCode::SUCCESS
+}
+
+fn hook_output(input: &str) -> Result<Option<serde_json::Value>, String> {
+    let input: serde_json::Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let Some(command) = input["tool_input"]["command"].as_str() else {
+        return Ok(None);
+    };
+    let cwd = PathBuf::from(input["cwd"].as_str().unwrap_or("."));
+    let mut report = Report {
+        violations: Vec::new(),
+        errors: Vec::new(),
+    };
+    let mut checked = 0;
+    for dir in test_gate::push::pushes(command) {
+        let dir = cwd.join(dir);
+        let located = match find_config(&dir) {
+            Ok(Ok((root, path))) => read_config(&path).map(|config| Located {
+                dir: root.join(config.project.as_deref().unwrap_or(".")),
+                config,
+            }),
+            // 設定がなければ、検査の対象にしていない
+            Ok(Err(_)) => continue,
+            Err(e) => Err(e),
+        };
+        checked += 1;
+        match located.and_then(|l| Project::open(l, None)) {
+            Ok(project) => {
+                let r = check_all(&project);
+                report.violations.extend(r.violations);
+                report.errors.extend(r.errors);
             }
-            ExitCode::from(1)
-        }
-        Err(e) => {
-            eprintln!("test-gate: {e}");
-            ExitCode::from(2)
+            Err(e) => report.errors.push(e),
         }
     }
+    if checked == 0 {
+        return Ok(None);
+    }
+    Ok(Some(if !report.violations.is_empty() {
+        let mut reason = format!(
+            "test-gate の検査で違反が見つかったため、push を止めた。テストを足すか直して、コミットしてから push し直す。\n{}",
+            report.violations.join("\n")
+        );
+        if !report.errors.is_empty() {
+            reason.push_str(&format!(
+                "\n実行できなかった検査\n{}",
+                report.errors.join("\n")
+            ));
+        }
+        serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        })
+    } else if !report.errors.is_empty() {
+        warning(&report.errors).unwrap_or_default()
+    } else {
+        serde_json::json!({"systemMessage": "test-gate の検査に通った"})
+    }))
+}
+
+/// 検査を実行できなかったときの出力。push は止めない。
+fn warning(errors: &[String]) -> Option<serde_json::Value> {
+    let text = format!(
+        "test-gate の検査の一部またはすべてを実行できなかったため、検査せずに push を通した。\n{}",
+        errors.join("\n")
+    );
+    Some(serde_json::json!({
+        "systemMessage": text,
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "additionalContext": text,
+        }
+    }))
+}
+
+/// 検査の結果。違反と、実行できなかった検査の理由。
+struct Report {
+    violations: Vec<String>,
+    errors: Vec<String>,
+}
+
+impl Report {
+    /// 違反があれば 1。一部の検査を実行できなくても、違反を見逃さないよう違反を優先する。
+    fn exit_code(&self) -> u8 {
+        if !self.violations.is_empty() {
+            1
+        } else if !self.errors.is_empty() {
+            2
+        } else {
+            0
+        }
+    }
+}
+
+/// 検査の対象のプロジェクトのディレクトリと、その設定。
+struct Located {
+    dir: PathBuf,
+    config: Config,
+}
+
+fn read_config(path: &Path) -> Result<Config, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("{} を読めない ({e})", path.display()))?;
+    Config::from_toml(&text).map_err(|e| format!("{} が正しくない ({e})", path.display()))
+}
+
+/// `start` を含むリポジトリの設定を探す。利用者の設定(origin の URL から決まる名前)、リポジトリのルートの
+/// `test-gate.toml` の順。見つからなければ、探した場所を返す。
+fn find_config(start: &Path) -> Result<Result<(PathBuf, PathBuf), Vec<PathBuf>>, String> {
+    let root = PathBuf::from(git(start, &["rev-parse", "--show-toplevel"])?.trim());
+    let mut candidates = Vec::new();
+    let remote = git(&root, &["config", "--get", "remote.origin.url"]).unwrap_or_default();
+    if let (Some(dir), Some(name)) = (user_config_dir(), user_config_name(remote.trim())) {
+        candidates.push(dir.join(name));
+    }
+    candidates.push(root.join("test-gate.toml"));
+    Ok(match candidates.iter().find(|c| c.is_file()) {
+        Some(c) => Ok((root, c.clone())),
+        None => Err(candidates),
+    })
+}
+
+/// 引数からプロジェクトと設定を決める。`project` を省くと、カレントディレクトリのリポジトリの設定を探し、
+/// 設定の `project`(省くとリポジトリのルート)をプロジェクトとする。
+fn locate(project: Option<&str>, config: Option<&str>) -> Result<Located, String> {
+    if let Some(dir) = project {
+        let dir = PathBuf::from(dir);
+        let path = config.map_or_else(|| dir.join("test-gate.toml"), PathBuf::from);
+        return Ok(Located {
+            config: read_config(&path)?,
+            dir,
+        });
+    }
+    let cwd =
+        std::env::current_dir().map_err(|e| format!("カレントディレクトリが分からない ({e})"))?;
+    let (root, path) = match config {
+        Some(c) => (
+            PathBuf::from(git(&cwd, &["rev-parse", "--show-toplevel"])?.trim()),
+            PathBuf::from(c),
+        ),
+        None => find_config(&cwd)?.map_err(|candidates| {
+            let list: Vec<String> = candidates.iter().map(|c| c.display().to_string()).collect();
+            format!(
+                "設定が見つからない。--project と --config で指定するか、次のどれかに置く\n{}",
+                list.join("\n")
+            )
+        })?,
+    };
+    let config = read_config(&path)?;
+    Ok(Located {
+        dir: root.join(config.project.as_deref().unwrap_or(".")),
+        config,
+    })
 }
 
 /// 検査の対象のプロジェクト。
@@ -47,8 +225,10 @@ struct Project {
 }
 
 impl Project {
-    fn open(dir: &str, base: Option<&str>, config: Option<&str>) -> Result<Project, String> {
-        let dir = std::fs::canonicalize(dir).map_err(|e| format!("{dir} を開けない ({e})"))?;
+    fn open(located: Located, base: Option<&str>) -> Result<Project, String> {
+        let Located { dir, config } = located;
+        let dir = std::fs::canonicalize(&dir)
+            .map_err(|e| format!("{} を開けない ({e})", dir.display()))?;
         let base = match base {
             Some(b) => b.to_string(),
             None => git(&dir, &["rev-parse", "--verify", "-q", "origin/HEAD"])
@@ -73,14 +253,6 @@ impl Project {
                 "HEAD",
             ],
         )?;
-        let path = match config {
-            Some(c) => PathBuf::from(c),
-            None => dir.join("test-gate.toml"),
-        };
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("{} を読めない ({e})", path.display()))?;
-        let config = Config::from_toml(&text)
-            .map_err(|e| format!("{} が正しくない ({e})", path.display()))?;
         let scope = Scope::new(&config.implementation, &config.tests)?;
         Ok(Project {
             dir,
@@ -106,7 +278,7 @@ impl Project {
     }
 }
 
-fn run() -> Result<Vec<String>, String> {
+fn run() -> Result<Report, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (check, rest) = args.split_first().ok_or(USAGE)?;
     let flag = |name: &str| {
@@ -118,32 +290,38 @@ fn run() -> Result<Vec<String>, String> {
     if check != "all" && !CHECKS.contains(&check.as_str()) {
         return Err(USAGE.to_string());
     }
-    let project = Project::open(
-        flag("--project").ok_or(USAGE)?,
-        flag("--base"),
-        flag("--config"),
-    )?;
+    let project = Project::open(locate(flag("--project"), flag("--config"))?, flag("--base"))?;
     if check != "all" {
-        return run_check(&project, check);
+        return Ok(match run_check(&project, check) {
+            Ok(violations) => Report {
+                violations,
+                errors: Vec::new(),
+            },
+            Err(e) => Report {
+                violations: Vec::new(),
+                errors: vec![e],
+            },
+        });
     }
-    // すべての検査を最後まで実行し、違反をまとめる。実行できなかった検査があれば、それを失敗として返す
-    let mut violations = Vec::new();
-    let mut errors = Vec::new();
+    Ok(check_all(&project))
+}
+
+/// すべての検査を最後まで実行し、違反と実行できなかった検査をまとめる。
+fn check_all(project: &Project) -> Report {
+    let mut report = Report {
+        violations: Vec::new(),
+        errors: Vec::new(),
+    };
     for check in CHECKS {
-        println!("== {check}");
-        match run_check(&project, check) {
-            Ok(v) => violations.extend(v.into_iter().map(|v| format!("{check} {v}"))),
-            Err(e) => errors.push(format!("{check} {e}")),
+        eprintln!("== {check}");
+        match run_check(project, check) {
+            Ok(v) => report
+                .violations
+                .extend(v.into_iter().map(|v| format!("{check} {v}"))),
+            Err(e) => report.errors.push(format!("{check} {e}")),
         }
     }
-    if errors.is_empty() {
-        Ok(violations)
-    } else {
-        for v in violations {
-            println!("::error::{v}");
-        }
-        Err(errors.join("\n"))
-    }
+    report
 }
 
 fn run_check(project: &Project, check: &str) -> Result<Vec<String>, String> {
@@ -158,7 +336,7 @@ fn run_check(project: &Project, check: &str) -> Result<Vec<String>, String> {
 fn diff_coverage(p: &Project) -> Result<Vec<String>, String> {
     let changed = p.changed_implementation();
     if changed.is_empty() {
-        println!("実装の変更がないため、検査しない");
+        eprintln!("実装の変更がないため、検査しない");
         return Ok(Vec::new());
     }
     let tmp = TempDir::new()?;
@@ -179,7 +357,7 @@ fn diff_coverage(p: &Project) -> Result<Vec<String>, String> {
     let text = std::fs::read_to_string(&path).map_err(|e| format!("lcov を読めない ({e})"))?;
     let report = relative_to(&lcov::parse(&text), &p.dir);
     let uncovered = coverage::uncovered_lines(&changed, &report, &p.scope);
-    println!(
+    eprintln!(
         "変更した実装の行のうち、テストで実行されていない行 {} 件",
         uncovered.len()
     );
@@ -219,7 +397,7 @@ fn red_on_base(p: &Project) -> Result<Vec<String>, String> {
         .cloned()
         .collect();
     if implementation.is_empty() {
-        println!("実装の変更がないため、検査しない");
+        eprintln!("実装の変更がないため、検査しない");
         return Ok(Vec::new());
     }
     let tests: Vec<String> = files
@@ -253,7 +431,7 @@ fn red_on_base(p: &Project) -> Result<Vec<String>, String> {
             Some(o) => format!("{o:?}"),
             None => "結果なし(ビルドの失敗など)".to_string(),
         };
-        println!("新しいテスト {name} の base の実装での結果 {state}");
+        eprintln!("新しいテスト {name} の base の実装での結果 {state}");
     }
     Ok(red::violations(true, &new, mixed.as_ref()))
 }
@@ -300,13 +478,13 @@ fn test_results(
 fn mutants(p: &Project) -> Result<Vec<String>, String> {
     let changed = p.changed_implementation();
     if changed.is_empty() {
-        println!("実装の変更がないため、検査しない");
+        eprintln!("実装の変更がないため、検査しない");
         return Ok(Vec::new());
     }
     let adapter = adapters::for_tool(p.config.mutants.tool, &p.dir);
     let candidates = adapter.list(&changed)?;
     let selected = mutants::select(&candidates, &changed, p.config.mutants.max);
-    println!(
+    eprintln!(
         "変更した行のミュータント {} 件から {} 件を試す",
         candidates.len(),
         selected.len()
