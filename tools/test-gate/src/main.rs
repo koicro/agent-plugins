@@ -1,5 +1,6 @@
-//! test-gate <diff-coverage|red-on-base|mutants> --project <ディレクトリ> --base <base のコミット>
+//! test-gate <diff-coverage|red-on-base|mutants|all> --project <ディレクトリ> [--base <base のコミット>] [--config <設定のファイル>]
 //!
+//! `--base` を省くと origin/HEAD(リモートの既定のブランチ)、`--config` を省くとプロジェクトの test-gate.toml を使う。
 //! 終了コードは、0 が違反なし、1 が違反あり、2 が検査を実行できなかったこと。
 
 use std::collections::BTreeMap;
@@ -13,7 +14,8 @@ use test_gate::lcov::Lcov;
 use test_gate::scope::Scope;
 use test_gate::{adapters, coverage, junit, lcov, mutants, red};
 
-const USAGE: &str = "使い方 test-gate <diff-coverage|red-on-base|mutants> --project <ディレクトリ> --base <base のコミット>";
+const USAGE: &str = "使い方 test-gate <diff-coverage|red-on-base|mutants|all> --project <ディレクトリ> [--base <base のコミット>] [--config <設定のファイル>]";
+const CHECKS: [&str; 3] = ["diff-coverage", "red-on-base", "mutants"];
 
 fn main() -> ExitCode {
     match run() {
@@ -45,8 +47,17 @@ struct Project {
 }
 
 impl Project {
-    fn open(dir: &str, base: &str) -> Result<Project, String> {
+    fn open(dir: &str, base: Option<&str>, config: Option<&str>) -> Result<Project, String> {
         let dir = std::fs::canonicalize(dir).map_err(|e| format!("{dir} を開けない ({e})"))?;
+        let base = match base {
+            Some(b) => b.to_string(),
+            None => git(&dir, &["rev-parse", "--verify", "-q", "origin/HEAD"])
+                .map(|s| s.trim().to_string())
+                .map_err(|_| {
+                    "origin/HEAD がないため base を決められない。--base で指定する".to_string()
+                })?,
+        };
+        let base = base.as_str();
         let prefix = git(&dir, &["rev-parse", "--show-prefix"])?
             .trim()
             .to_string();
@@ -62,7 +73,10 @@ impl Project {
                 "HEAD",
             ],
         )?;
-        let path = dir.join("test-gate.toml");
+        let path = match config {
+            Some(c) => PathBuf::from(c),
+            None => dir.join("test-gate.toml"),
+        };
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("{} を読めない ({e})", path.display()))?;
         let config = Config::from_toml(&text)
@@ -99,14 +113,44 @@ fn run() -> Result<Vec<String>, String> {
         rest.iter()
             .position(|a| a == name)
             .and_then(|i| rest.get(i + 1))
-            .cloned()
-            .ok_or(USAGE)
+            .map(String::as_str)
     };
-    let project = Project::open(&flag("--project")?, &flag("--base")?)?;
-    match check.as_str() {
-        "diff-coverage" => diff_coverage(&project),
-        "red-on-base" => red_on_base(&project),
-        "mutants" => mutants(&project),
+    if check != "all" && !CHECKS.contains(&check.as_str()) {
+        return Err(USAGE.to_string());
+    }
+    let project = Project::open(
+        flag("--project").ok_or(USAGE)?,
+        flag("--base"),
+        flag("--config"),
+    )?;
+    if check != "all" {
+        return run_check(&project, check);
+    }
+    // すべての検査を最後まで実行し、違反をまとめる。実行できなかった検査があれば、それを失敗として返す
+    let mut violations = Vec::new();
+    let mut errors = Vec::new();
+    for check in CHECKS {
+        println!("== {check}");
+        match run_check(&project, check) {
+            Ok(v) => violations.extend(v.into_iter().map(|v| format!("{check} {v}"))),
+            Err(e) => errors.push(format!("{check} {e}")),
+        }
+    }
+    if errors.is_empty() {
+        Ok(violations)
+    } else {
+        for v in violations {
+            println!("::error::{v}");
+        }
+        Err(errors.join("\n"))
+    }
+}
+
+fn run_check(project: &Project, check: &str) -> Result<Vec<String>, String> {
+    match check {
+        "diff-coverage" => diff_coverage(project),
+        "red-on-base" => red_on_base(project),
+        "mutants" => mutants(project),
         _ => Err(USAGE.to_string()),
     }
 }

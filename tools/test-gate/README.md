@@ -78,6 +78,35 @@ jobs:
 
 ブランチの保護で、3 つの検査を必須にする。
 
+### 手元で使う
+
+リポジトリに何も置かずに、手元のコマンドとして使える。macOS と Linux で、Rust のツールチェーン(cargo)が要る。
+
+```bash
+git clone https://github.com/koicro/agent-plugins.git
+```
+
+```bash
+cargo install --locked --path agent-plugins/tools/test-gate
+```
+
+設定はリポジトリの外に置き、`--config` で渡す。`all` は 3 つの検査を順に実行し、違反をまとめて出す。`--base` を省くと `origin/HEAD`(リモートの既定のブランチ)を base にする。検査するのは、base と HEAD の差分で、コミットしていない変更は含まない。
+
+```bash
+test-gate all --project path/to/project --config ~/test-gate/project.toml
+```
+
+ひとつの検査だけを実行するときは、`all` の代わりに `diff-coverage`、`red-on-base`、`mutants` を指定する。
+
+検査のツール(pytest、coverage、mutmut など)は、プロジェクトの環境(venv など)に入れ、その環境を有効にしてから実行する。検査は作業ツリーに `mutants/` や `.coverage` などを残すことがある。リポジトリの `.gitignore` を変えずに隠すには、手元だけで効く `.git/info/exclude` に書く。
+
+```text
+mutants/
+.coverage
+```
+
+終了コードは、0 が違反なし、1 が違反あり、2 が検査を実行できなかったこと。
+
 ## 言語ごとの設定
 
 ### Rust
