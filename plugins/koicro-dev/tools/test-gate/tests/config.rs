@@ -9,6 +9,7 @@ fn reads_a_full_config() {
 implementation = ["src/**"]
 tests = ["tests/**"]
 test_command = "pytest --junitxml=$TEST_GATE_JUNIT"
+test_files_command = "pytest --junitxml=$TEST_GATE_JUNIT $TEST_GATE_TEST_FILES"
 coverage_command = "coverage lcov -o $TEST_GATE_LCOV"
 
 [mutants]
@@ -19,6 +20,10 @@ max = 5
     .unwrap();
     assert_eq!(c.implementation, ["src/**"]);
     assert_eq!(c.tests, ["tests/**"]);
+    assert_eq!(
+        c.test_files_command.as_deref(),
+        Some("pytest --junitxml=$TEST_GATE_JUNIT $TEST_GATE_TEST_FILES")
+    );
     assert_eq!(c.mutants.tool, MutantsTool::Mutmut);
     assert_eq!(c.mutants.max, 5);
 }
@@ -31,6 +36,7 @@ fn max_mutants_defaults_to_twenty() {
     .unwrap();
     assert_eq!(c.mutants.tool, MutantsTool::CargoMutants);
     assert_eq!(c.mutants.max, 20);
+    assert_eq!(c.test_files_command, None);
 }
 
 #[test]

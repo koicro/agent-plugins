@@ -1,5 +1,6 @@
 //! 外部のコマンド(git、各言語の道具)の実行と、一時的なディレクトリ。
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -31,7 +32,7 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// シェルのコマンドを `dir` で、環境変数 `env` を足して実行する。終了コードは問わない。
-pub fn shell(dir: &Path, command: &str, env: &[(&str, &Path)]) -> Result<Output, String> {
+pub fn shell(dir: &Path, command: &str, env: &[(&str, &OsStr)]) -> Result<Output, String> {
     let mut cmd = Command::new("sh");
     cmd.args(["-c", command]).current_dir(dir);
     for (k, v) in env {

@@ -16,6 +16,10 @@ pub struct Config {
     pub tests: Vec<String>,
     /// テストをすべて実行し、JUnit XML を `$TEST_GATE_JUNIT` に書き出すシェルのコマンド。
     pub test_command: String,
+    /// テストのうち、`$TEST_GATE_TEST_FILES`(改行で区切ったファイルのパス)のファイルにあるものだけを実行し、
+    /// JUnit XML を `$TEST_GATE_JUNIT` に書き出すシェルのコマンド。red-on-base が使う。省くと、常にすべて実行する。
+    #[serde(default)]
+    pub test_files_command: Option<String>,
     /// テストを実行してカバレッジを測り、lcov を `$TEST_GATE_LCOV` に書き出すシェルのコマンド。
     pub coverage_command: String,
     pub mutants: Mutants,

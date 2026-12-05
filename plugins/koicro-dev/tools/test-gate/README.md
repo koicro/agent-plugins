@@ -33,6 +33,14 @@ PR で変更した実装が、テストで確かめられていることを検�
 
 実装とテストの区別は、設定の glob で決める。テストの glob に一致するファイルは、実装の glob に一致しても実装とみなさない(Go の `*_test.go` など)。実装と同じファイルに書いたテスト(Rust の `#[cfg(test)]` など)は、実装と切り離せないため、新しいテストとして扱えない。
 
+### red-on-base で実行するテスト
+
+設定に `test_files_command` があれば、まず、差分で変更したテストのファイルにあるテストだけを実行する。ファイルは、テストの glob に一致するもののうち、それぞれのツリーにあるものに限る。base にひとつもなければ、base では実行せず、テストがないとみなす。
+
+新しいテストは、ふつうは変更したテストのファイルにある。それでも、絞った実行で新しいテストが見つからないとき、または結果が得られないときは、テストをすべて実行して判定し直す。共有の fixture やテストの補助のファイルを変えると、変更していないファイルのテストが新しくなることがあるため。新しいテストが見つかれば、すべて実行することはない。
+
+head と base で新しいテストがなければ、組み合わせたツリーではテストを実行しない。
+
 ### mutants の上限
 
 変更した行と重なるミュータントだけを対象にし、行ごとに 1 つ、PR ごとに `max` 個まで試す。多すぎるときは、ファイルと行の順に並べて等間隔に選ぶ。同じ差分からは常に同じミュータントを選ぶ。
@@ -50,6 +58,9 @@ implementation = ["src/**"]   # 実装のファイル
 tests = ["tests/**"]          # テストのファイル
 # テストをすべて実行し、JUnit XML を $TEST_GATE_JUNIT に書き出す。終了コードは問わない
 test_command = "..."
+# 省いてよい。$TEST_GATE_TEST_FILES(改行で区切ったファイルのパス)のファイルにあるテストだけを実行し、
+# JUnit XML を $TEST_GATE_JUNIT に書き出す。red-on-base が使う
+test_files_command = "..."
 # テストを実行してカバレッジを測り、lcov を $TEST_GATE_LCOV に書き出す。失敗すると検査を実行できない
 coverage_command = "..."
 
@@ -168,11 +179,14 @@ path = "junit.xml"
 implementation = ["src/**"]
 tests = ["tests/**"]
 test_command = "rm -f target/nextest/ci/junit.xml; cargo nextest run --locked --profile ci --no-fail-fast; cp target/nextest/ci/junit.xml \"$TEST_GATE_JUNIT\""
+test_files_command = "rm -f target/nextest/ci/junit.xml; set --; for f in $TEST_GATE_TEST_FILES; do case $f in tests/*/*) ;; tests/*.rs) f=${f#tests/}; set -- \"$@\" --test \"${f%.rs}\" ;; esac; done; [ $# -gt 0 ] && cargo nextest run --locked --profile ci --no-fail-fast \"$@\"; cp target/nextest/ci/junit.xml \"$TEST_GATE_JUNIT\""
 coverage_command = "cargo llvm-cov --locked --lcov --output-path \"$TEST_GATE_LCOV\""
 
 [mutants]
 tool = "cargo-mutants"
 ```
+
+`test_files_command` は、`tests/<名前>.rs` を `--test <名前>` にして、その統合テストだけを実行する。`tests/common/mod.rs` のような補助のファイルだけを変えたときは、何も実行せずに JUnit XML を出さないので、test-gate はテストをすべて実行し直す。
 
 ```yaml
       setup-coverage: |
@@ -192,6 +206,7 @@ JUnit XML は pytest で、lcov は coverage.py で出す。ミューテーシ�
 implementation = ["src/**/*.py"]
 tests = ["tests/**"]
 test_command = "pytest -q --junitxml=\"$TEST_GATE_JUNIT\""
+test_files_command = "pytest -q --junitxml=\"$TEST_GATE_JUNIT\" $TEST_GATE_TEST_FILES"
 coverage_command = "coverage run --source=src -m pytest -q && coverage lcov -o \"$TEST_GATE_LCOV\""
 
 [mutants]
@@ -219,6 +234,8 @@ coverage.py は、一度も読み込まれないファイルを報告しない�
 
 - 等価ミュータント(元のコードと同じ振る舞いになり、どのテストでも検出できないもの)が変更した行に作られると、正しい PR でも `mutants` が落ちる。除外の仕組みは、まだ用意していない
 - `red-on-base` は、既存のテストを書き換えただけの変更を検査しない。仕様の変更を表すテストは、新しいテストとして足す
+- `test_files_command` を使うと、変更したテストのファイルに新しいテストがひとつでもあれば、ほかのファイルで新しくなったテスト(共有の fixture を変えた場合など)は検査しない。それらが base の実装でも成功しても、違反にならない
+- 例の `test_files_command` は、`$TEST_GATE_TEST_FILES` を空白でも区切るため、空白を含むパスのテストのファイルを扱えない
 - lcov に載らない行(コメントや宣言など)は、`diff-coverage` で判定しない
 - mutmut は、変更した行のミュータントだけを試すときも、変更したファイルのすべてのミュータントを作り、すべてのテストを計測しながら一度実行する。また、ミュータントを試す前に、変異させていないコードでテストを実行する。そのため `mutants` の時間は、元のテストの時間のおよそ 2 倍になる。pypa/packaging(約 2,000 件のテスト、mutmut を使わずに約 40 秒)では、初回が約 80 秒、mutmut の作業の結果を再利用する 2 回目が約 45 秒だった
 - test-gate 自体には test-gate をかけていない。test-gate のテストは中で cargo-llvm-cov や cargo-mutants を呼ぶため、それらの下で入れ子に動かすと、計測用の設定を引き継いで暴走する
