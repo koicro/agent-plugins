@@ -119,8 +119,12 @@ impl Adapter for Mutmut {
         )?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() && !stderr.contains("nothing matches") {
+            // mutmut は失敗の原因(テストの失敗など)を標準出力に書く。長いので末尾だけを示す
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let lines: Vec<&str> = stdout.lines().collect();
+            let tail = lines[lines.len().saturating_sub(30)..].join("\n");
             return Err(format!(
-                "mutmut でミュータントを作れない ({})\n{stderr}",
+                "mutmut でミュータントを作れない ({})\n{tail}\n{stderr}",
                 out.status
             ));
         }
