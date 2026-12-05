@@ -78,6 +78,35 @@ jobs:
 
 ブランチの保護で、3 つの検査を必須にする。
 
+### 手元で使う
+
+リポジトリに何も置かずに、手元のコマンドとして使える。macOS と Linux で、Rust のツールチェーン(cargo)が要る。
+
+```bash
+git clone https://github.com/koicro/agent-plugins.git
+```
+
+```bash
+cargo install --locked --path agent-plugins/tools/test-gate
+```
+
+設定はリポジトリの外に置き、`--config` で渡す。`all` は 3 つの検査を順に実行し、違反をまとめて出す。`--base` を省くと `origin/HEAD`(リモートの既定のブランチ)を base にする。検査するのは、base と HEAD の差分で、コミットしていない変更は含まない。
+
+```bash
+test-gate all --project path/to/project --config ~/test-gate/project.toml
+```
+
+ひとつの検査だけを実行するときは、`all` の代わりに `diff-coverage`、`red-on-base`、`mutants` を指定する。
+
+検査のツール(pytest、coverage、mutmut など)は、プロジェクトの環境(venv など)に入れ、その環境を有効にしてから実行する。検査は作業ツリーに `mutants/` や `.coverage` などを残すことがある。リポジトリの `.gitignore` を変えずに隠すには、手元だけで効く `.git/info/exclude` に書く。
+
+```text
+mutants/
+.coverage
+```
+
+終了コードは、0 が違反なし、1 が違反あり、2 が検査を実行できなかったこと。
+
 ## 言語ごとの設定
 
 ### Rust
@@ -130,6 +159,10 @@ tool = "mutmut"
         echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 ```
 
+mutmut は、`[tool.mutmut]` がなくても `src/` などの決まった場所を見つけて対象にする。手元で使うときに、リポジトリの設定を変えずに pytest の引数を足すには、環境変数 `PYTEST_ADDOPTS` を使う。
+
+mutmut は関数の呼び出しのたびに中継の関数を挟むため、呼び出しの深さが Python の上限に近いテスト(再帰の上限を確かめるテストなど)が、mutmut の下でだけ失敗する。そのときは、そのテストを `PYTEST_ADDOPTS="-k 'not ...'"` などで外す。
+
 coverage.py は、一度も読み込まれないファイルを報告しない。`--source` を付けると、読み込まれないファイルも実行 0 回として報告するので、新しいファイルを読み込むテストがない場合も `diff-coverage` で落ちる。
 
 ## 限界
@@ -137,6 +170,7 @@ coverage.py は、一度も読み込まれないファイルを報告しない�
 - 等価ミュータント(元のコードと同じ振る舞いになり、どのテストでも検出できないもの)が変更した行に作られると、正しい PR でも `mutants` が落ちる。除外の仕組みは、まだ用意していない
 - `red-on-base` は、既存のテストを書き換えただけの変更を検査しない。仕様の変更を表すテストは、新しいテストとして足す
 - lcov に載らない行(コメントや宣言など)は、`diff-coverage` で判定しない
+- mutmut は、変更した行のミュータントだけを試すときも、すべてのテストを計測しながら一度実行する。テストが多いと、この計測に時間がかかる(pypa/packaging の約 2,000 件のテストで約 6 分)
 - test-gate 自体には test-gate をかけていない。test-gate のテストは中で cargo-llvm-cov や cargo-mutants を呼ぶため、それらの下で入れ子に動かすと、計測用の設定を引き継いで暴走する
 
 ## 開発

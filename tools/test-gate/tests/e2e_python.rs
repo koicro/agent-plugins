@@ -111,3 +111,19 @@ fn changed_line_not_run_by_tests_fails_diff_coverage() {
         stdout(&out)
     );
 }
+
+#[test]
+fn mutmut_failure_shows_why() {
+    let repo = repo();
+    repo.commit(&[
+        ("demo/src/demo/__init__.py", &format!("{BASE_LIB}{DOUBLE}")),
+        (
+            "demo/tests/test_double.py",
+            "from demo import double\n\n\ndef test_doubles():\n    assert double(3) == 7\n",
+        ),
+    ]);
+    let out = repo.check("mutants", "demo");
+    assert_exit(&out, 2);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("test_doubles"), "{}", common::report(&out));
+}

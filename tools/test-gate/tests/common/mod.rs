@@ -65,8 +65,13 @@ impl Repo {
 
     /// `project`(リポジトリからの相対パス)で、`check` を base に対して実行する。
     pub fn check(&self, check: &str, project: &str) -> Output {
+        self.run(&[check, "--project", project, "--base", "base"])
+    }
+
+    /// リポジトリのルートで、test-gate を `args` で実行する。
+    pub fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_test-gate"))
-            .args([check, "--project", project, "--base", "base"])
+            .args(args)
             .current_dir(&self.root)
             .output()
             .unwrap()
