@@ -4,7 +4,7 @@
 #   pii-guard.sh ensure     pii-guard をビルドしておく(SessionStart 用)
 #
 # バイナリはリポジトリに含めず、同梱のソースから cargo でビルドして
-# ${CLAUDE_PLUGIN_DATA} に置く。ソースの内容が変わると、別のバイナリとして作り直す。
+# ${CLAUDE_PLUGIN_DATA} に置く。ソースの内容が変わると、別のバイナリとして作り直し、同じ OS と CPU 向けの古いバイナリと shim を消す。
 # データベースのクライアントに触れない Bash のコマンドは、バイナリなしで素通しにする。
 # 触れるコマンドでバイナリを用意できないときは、検査できないため止める(exit 2)。
 
@@ -17,6 +17,7 @@ src=$root/tools/pii-guard
 
 key=$(cat "$src/Cargo.toml" "$src/Cargo.lock" "$src"/src/*.rs 2>/dev/null | cksum | cut -d' ' -f1)
 bin=${PII_GUARD_BIN:-$data/pii-guard-$key-$(uname -s)-$(uname -m)}
+shims=$data/shims-$key
 
 # 実行ファイルを置く場所が、自分のもので、他の利用者に書き込まれないことを確かめる
 safe_data_dir() {
@@ -54,13 +55,20 @@ build() {
   fi
   mv "$tmp/release/pii-guard" "$bin.$$" && mv "$bin.$$" "$bin"
   rm -rf "$tmp"
-  [ -x "$bin" ]
+  [ -x "$bin" ] || return 1
+  # ソースが変わる前の、同じ OS と CPU 向けの古い実行ファイルと shim を消す
+  for old in "$data"/pii-guard-*-"$(uname -s)-$(uname -m)" "$data"/shims-*; do
+    case "${old#"$data"/}" in
+      pii-guard-*[!0-9]*-"$(uname -s)-$(uname -m)" | shims-*[!0-9]*) ;;
+      pii-guard-?*-"$(uname -s)-$(uname -m)") [ "$old" = "$bin" ] || rm -f "$old" ;;
+      shims-?*) [ "$old" = "$shims" ] || rm -rf "$old" ;;
+    esac
+  done
 }
 
 # psql などと同じ名前の代替の実行ファイル(shim)を作る。shim は、元の実行ファイルを実行して、
 # 出力の個人情報の形の値を伏せ字にする。PATH の先頭に置くので、コマンドの文字列を変えずに済み、
 # 利用者の許可ルール(Bash(psql:*) など)がそのまま効く
-shims=$data/shims-$key
 make_shims() {
   case "$bin$shims" in
     *\'*) echo "pii-guard: パスに ' が含まれるため、shim を作らない" >&2; return 1 ;;
