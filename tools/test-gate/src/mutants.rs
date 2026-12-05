@@ -16,8 +16,8 @@ pub struct Mutant {
 
 /// 言語ごとの、ミューテーションテストの道具の呼び出し。
 pub trait Adapter {
-    /// `files`(プロジェクトからの相対パス)にあるミュータントの候補。ほかのファイルのものを含んでもよい。
-    fn list(&self, files: &[String]) -> Result<Vec<Mutant>, String>;
+    /// 変更した行 `changed` と重なりうるミュータントの候補。重ならないものを含んでもよい。
+    fn list(&self, changed: &ChangedLines) -> Result<Vec<Mutant>, String>;
     /// `ids` のミュータントを試し、生き残ったものの id を返す。
     fn survivors(&self, ids: &[String]) -> Result<Vec<String>, String>;
 }

@@ -304,8 +304,7 @@ fn mutants(p: &Project) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     let adapter = adapters::for_tool(p.config.mutants.tool, &p.dir);
-    let files: Vec<String> = changed.keys().cloned().collect();
-    let candidates = adapter.list(&files)?;
+    let candidates = adapter.list(&changed)?;
     let selected = mutants::select(&candidates, &changed, p.config.mutants.max);
     println!(
         "変更した行のミュータント {} 件から {} 件を試す",
